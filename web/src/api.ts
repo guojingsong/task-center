@@ -1,0 +1,154 @@
+/** 任务中心 REST 客户端：统一附加令牌与操作者请求头，错误统一抛出 ApiError。 */
+import type {
+  Agent,
+  AgentsResponse,
+  ApiErrorShape,
+  Meta,
+  Status,
+  Summary,
+  TaskDetail,
+  TaskEvent,
+  TaskNode,
+  TreeResponse,
+} from "./types";
+
+const TOKEN_KEY = "tc_api_token";
+const EMPTY_DETAIL_MARK = Symbol("detail");
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  detail: unknown;
+
+  constructor(message: string, status: number, code = "http_error", detail: unknown = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export function getToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setToken(value: string): void {
+  try {
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* 忽略存储不可用 */
+  }
+}
+
+export function streamUrl(): string {
+  const token = getToken();
+  return `/api/v1/stream${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+
+async function request<T>(method: string, path: string, options: { body?: unknown; actor?: string; headers?: Record<string, string> } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json", ...(options.headers || {}) };
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (options.actor) headers["X-Actor"] = options.actor;
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ApiError("无法连接任务中心服务，请确认后端已启动（默认 127.0.0.1:8900）", 0, "network_error");
+  }
+
+  const text = await res.text();
+  let data: any = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const shape = (data || {}) as ApiErrorShape;
+    throw new ApiError(shape.message || `请求失败（HTTP ${res.status}）`, res.status, shape.error || "http_error", shape.detail ?? null);
+  }
+  return data as T;
+}
+
+function qs(params: Record<string, string | number | undefined | null>): string {
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === "") continue;
+    parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  }
+  return parts.length ? `?${parts.join("&")}` : "";
+}
+
+export const api = {
+  fetchMeta: () => request<Meta>("GET", "/meta"),
+  fetchHealth: () => request<Record<string, any>>("GET", "/health"),
+  fetchTree: (params: { status?: string; assignee?: string; mainline?: string; q?: string } = {}) =>
+    request<TreeResponse>("GET", `/tree${qs(params)}`),
+  fetchSummary: () => request<Summary>("GET", "/summary"),
+  fetchAgents: () => request<AgentsResponse>("GET", "/agents"),
+  fetchTask: (id: string) => request<TaskDetail>("GET", `/tasks/${encodeURIComponent(id)}`),
+  fetchEvents: (afterSeq = 0, limit = 80, taskId?: string) =>
+    request<{ seq: number; events: TaskEvent[]; count: number; has_more: boolean }>(
+      "GET",
+      `/events${qs({ after_seq: afterSeq, limit, task_id: taskId })}`,
+    ),
+  fetchAgentWork: (id: string) => request<Record<string, any>>("GET", `/agents/${encodeURIComponent(id)}/work`),
+
+  createMainline: (actor: string, body: Record<string, unknown>) => request<any>("POST", "/mainlines", { actor, body }),
+  updateMainline: (actor: string, id: string, body: Record<string, unknown>) =>
+    request<any>("PATCH", `/mainlines/${encodeURIComponent(id)}`, { actor, body }),
+  createMilestone: (actor: string, body: Record<string, unknown>) => request<any>("POST", "/milestones", { actor, body }),
+  updateMilestone: (actor: string, id: string, body: Record<string, unknown>) =>
+    request<any>("PATCH", `/milestones/${encodeURIComponent(id)}`, { actor, body }),
+
+  createTask: (actor: string, body: Record<string, unknown>) => request<TaskDetail>("POST", "/tasks", { actor, body }),
+  updateTask: (actor: string, id: string, body: Record<string, unknown>) =>
+    request<TaskDetail>("PATCH", `/tasks/${encodeURIComponent(id)}`, { actor, body }),
+  transitionTask: (actor: string, id: string, body: { to: Status; note?: string; reason?: string; ref?: string }) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/transition`, { actor, body }),
+  reportProgress: (actor: string, id: string, body: { percent?: number; message?: string }) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/progress`, { actor, body }),
+  commentTask: (actor: string, id: string, message: string) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/comment`, { actor, body: { message } }),
+
+  addSubtask: (actor: string, taskId: string, body: { title: string; description?: string }) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(taskId)}/subtasks`, { actor, body }),
+  updateSubtask: (actor: string, subtaskId: string, body: { title?: string; description?: string }) =>
+    request<TaskDetail>("PATCH", `/subtasks/${encodeURIComponent(subtaskId)}`, { actor, body }),
+  deleteSubtask: (actor: string, subtaskId: string) =>
+    request<TaskDetail>("DELETE", `/subtasks/${encodeURIComponent(subtaskId)}`, { actor }),
+  completeSubtask: (actor: string, subtaskId: string, body: { evidence?: string; note?: string }) =>
+    request<TaskDetail>("POST", `/subtasks/${encodeURIComponent(subtaskId)}/complete`, { actor, body }),
+  reopenSubtask: (actor: string, subtaskId: string, body: { note?: string } = {}) =>
+    request<TaskDetail>("POST", `/subtasks/${encodeURIComponent(subtaskId)}/reopen`, { actor, body }),
+
+  registerAgent: (actor: string, body: Record<string, unknown>) => request<Agent>("POST", "/agents", { actor, body }),
+  heartbeat: (actor: string, agentId: string, body: Record<string, unknown>) =>
+    request<Agent>("POST", `/agents/${encodeURIComponent(agentId)}/heartbeat`, { actor, body }),
+};
+
+/** 从扁平任务列表构造 curl 示例（用于抽屉里的“复制接口调用”）。 */
+export function curlForTransition(task: TaskNode, to: Status, actor: string, body: { note?: string; reason?: string } = {}): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8900";
+  const token = getToken();
+  const payload = JSON.stringify({ to, ...body }).replace(/"/g, '\\"');
+  const auth = token ? `-H "Authorization: Bearer ${token}" ` : "";
+  return `curl -X POST "${origin}/api/v1/tasks/${task.id}/transition" \\\n  -H "Content-Type: application/json" -H "X-Actor: ${actor}" ${auth}\\\n  -d "${payload}"`;
+}
+
+export { EMPTY_DETAIL_MARK };

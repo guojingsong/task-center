@@ -1,0 +1,12 @@
+/* Element Plus 主题定制：主色选用靛蓝 #3451b2，语义色与任务中心状态色对齐。 */
+@forward "element-plus/theme-chalk/src/common/var.scss" with (
+  $colors: (
+    "primary": ("base": #3451b2),
+    "success": ("base": #16a34a),
+    "warning": ("base": #d97706),
+    "danger": ("base": #dc2626),
+    "error": ("base": #dc2626),
+    "info": ("base": #64748b),
+  )
+);
+@use "element-plus/theme-chalk/src/index.scss" as *;
