@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { ArrowDown, ArrowUp, Plus, Refresh, Search } from "@element-plus/icons-vue";
+import { ArrowDown, ArrowUp, Operation, Plus, Refresh, Search } from "@element-plus/icons-vue";
 import ActionDialog from "../components/ActionDialog.vue";
 import EntityDialog from "../components/EntityDialog.vue";
 import MainlineSidebar from "../components/MainlineSidebar.vue";
@@ -11,12 +11,14 @@ import TaskDrawer from "../components/TaskDrawer.vue";
 import TaskFormDialog from "../components/TaskFormDialog.vue";
 import TreeNode from "../components/TreeNode.vue";
 import { isOwner } from "../lib/rules";
+import { useIsMobile } from "../lib/viewport";
 import { useTaskStore } from "../stores/task";
 import type { ActionDef, TaskNode } from "../types";
 
 const store = useTaskStore();
 const route = useRoute();
 const router = useRouter();
+const isMobile = useIsMobile();
 
 const treeEpoch = ref(0);
 const expandedKeys = ref<string[]>([]);
@@ -24,6 +26,17 @@ const expandedInitialized = ref(false);
 
 const isOwnerNow = computed(() => isOwner(store.identity));
 const visibleTaskCount = computed(() => store.displayTree.reduce((n, ml) => n + ml.stats.total, 0));
+
+/** 手机端筛选区默认折叠，点击「筛选」展开；角标显示已生效的非关键字筛选数量。 */
+const filtersOpen = ref(false);
+const activeFilterCount = computed(() => {
+  const f = store.filters;
+  return [f.status !== "all", f.assignee !== "all", f.category !== "all", f.hideDone, f.mainline !== "all"].filter(Boolean).length;
+});
+
+function categoryCount(value: string): number {
+  return store.summary?.by_category?.find((c) => c.category === value)?.total ?? 0;
+}
 
 function containerUids(): string[] {
   return store.taskContainerUids.slice();
@@ -47,6 +60,8 @@ watch(
     // 数据刷新后保留已展开项（用户展开状态由 onExpand/onCollapse 维护）
     expandedKeys.value = keepKnown(expandedKeys.value);
   },
+  // immediate：从其他页面切回任务树时 store 已有数据，需要立即展开主线/里程碑
+  { immediate: true },
 );
 
 watch(
@@ -176,6 +191,7 @@ function clearFilters(): void {
   store.filters.keyword = "";
   store.filters.status = "all";
   store.filters.assignee = "all";
+  store.filters.category = "all";
   store.filters.hideDone = false;
   store.filters.mainline = "all";
 }
@@ -221,24 +237,45 @@ onMounted(() => {
 
             <div class="tree-toolbar__row tree-toolbar__row--filters">
               <div class="filters">
-                <el-input v-model="store.filters.keyword" class="filter-search" placeholder="搜索编号 / 标题 / 负责人" clearable>
+                <el-input v-model="store.filters.keyword" class="filter-search" placeholder="搜索编号 / 标题 / 类别" clearable>
                   <template #prefix><el-icon><Search /></el-icon></template>
                 </el-input>
-                <el-select v-model="store.filters.status" class="filter-status" placeholder="状态">
-                  <el-option label="全部状态" value="all" />
-                  <el-option
-                    v-for="s in store.meta?.statuses ?? []"
-                    :key="s.value"
-                    :value="s.value"
-                    :label="`${s.label}（${store.summary?.by_status?.[s.value] ?? 0}）`"
-                  />
-                </el-select>
-                <el-select v-model="store.filters.assignee" class="filter-assignee" filterable placeholder="执行体">
-                  <el-option label="全部执行体" value="all" />
-                  <el-option v-for="a in store.agents" :key="a.id" :value="a.id" :label="`${a.id} · ${a.name}`" />
-                </el-select>
-                <el-checkbox v-model="store.filters.hideDone" class="filter-check">隐藏已完成</el-checkbox>
-                <el-button v-if="store.filterActive || store.filters.mainline !== 'all'" text size="small" type="primary" @click="clearFilters">清除筛选</el-button>
+                <button
+                  type="button"
+                  class="filter-toggle"
+                  :class="{ 'is-active': filtersOpen || activeFilterCount > 0 }"
+                  :aria-expanded="filtersOpen"
+                  @click="filtersOpen = !filtersOpen"
+                >
+                  <el-icon :size="14"><Operation /></el-icon>筛选
+                  <span v-if="activeFilterCount" class="filter-toggle__badge">{{ activeFilterCount }}</span>
+                </button>
+                <div v-show="!isMobile || filtersOpen" class="filters-more">
+                  <el-select v-model="store.filters.category" class="filter-category" placeholder="类别">
+                    <el-option label="全部类别" value="all" />
+                    <el-option
+                      v-for="c in store.meta?.categories ?? []"
+                      :key="c.value"
+                      :value="c.value"
+                      :label="`${c.label}（${categoryCount(c.value)}）`"
+                    />
+                  </el-select>
+                  <el-select v-model="store.filters.status" class="filter-status" placeholder="状态">
+                    <el-option label="全部状态" value="all" />
+                    <el-option
+                      v-for="s in store.meta?.statuses ?? []"
+                      :key="s.value"
+                      :value="s.value"
+                      :label="`${s.label}（${store.summary?.by_status?.[s.value] ?? 0}）`"
+                    />
+                  </el-select>
+                  <el-select v-model="store.filters.assignee" class="filter-assignee" filterable placeholder="执行体">
+                    <el-option label="全部执行体" value="all" />
+                    <el-option v-for="a in store.agents" :key="a.id" :value="a.id" :label="`${a.id} · ${a.name}`" />
+                  </el-select>
+                  <el-checkbox v-model="store.filters.hideDone" class="filter-check">隐藏已完成</el-checkbox>
+                  <el-button v-if="store.filterActive || store.filters.mainline !== 'all'" text size="small" type="primary" class="filter-clear" @click="clearFilters">清除筛选</el-button>
+                </div>
               </div>
               <div class="view-ops">
                 <el-button text size="small" @click="expandAll">
@@ -276,6 +313,7 @@ onMounted(() => {
             class="task-tree"
             :data="store.displayTree"
             node-key="uid"
+            :indent="isMobile ? 10 : 16"
             :props="{ children: 'children', label: 'name' }"
             :default-expanded-keys="expandedKeys"
             :expand-on-click-node="false"
@@ -291,6 +329,11 @@ onMounted(() => {
             <span class="legend-title">状态图例</span>
             <span v-for="s in store.meta?.statuses ?? []" :key="s.value" class="legend-item">
               <i :style="{ background: s.color }" />{{ s.label }}
+            </span>
+            <span class="legend-divider" />
+            <span class="legend-title">类别</span>
+            <span v-for="c in store.meta?.categories ?? []" :key="c.value" class="legend-item">
+              <i class="legend-dot--cat" :style="{ background: c.color }" />{{ c.label }}
             </span>
             <span class="legend-tip">写操作实时进入事件流，其他页面与执行体通过 SSE 即时可见</span>
           </footer>
@@ -325,6 +368,7 @@ onMounted(() => {
 .tree-toolbar {
   padding: 16px 16px 12px;
   border-bottom: 1px solid var(--tc-line-soft);
+  background: linear-gradient(180deg, #fbfcff 0%, #ffffff 100%);
 }
 
 .tree-toolbar__row {
@@ -353,6 +397,17 @@ onMounted(() => {
   font-size: 16px;
   font-weight: 700;
   color: var(--tc-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tree-toolbar__title h2::before {
+  content: "";
+  width: 3px;
+  height: 15px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #3451b2, #8b5cf6);
 }
 
 .tree-toolbar__count {
@@ -393,12 +448,28 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
+.filters-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 仅手机端显示：筛选区折叠开关 */
+.filter-toggle {
+  display: none;
+}
+
 .filter-search {
   width: 232px;
 }
 
 .filter-status {
   width: 146px;
+}
+
+.filter-category {
+  width: 136px;
 }
 
 .filter-assignee {
@@ -498,6 +569,16 @@ onMounted(() => {
   border-radius: 50%;
 }
 
+.legend-divider {
+  width: 1px;
+  height: 11px;
+  background: var(--tc-line);
+}
+
+.legend-item i.legend-dot--cat {
+  border-radius: 2px;
+}
+
 .legend-tip {
   margin-left: auto;
   color: var(--tc-faint);
@@ -512,6 +593,169 @@ onMounted(() => {
   }
   .legend-tip {
     margin-left: 0;
+  }
+}
+
+/* 手机（≤ 768px） */
+@media (max-width: 768px) {
+  .workspace {
+    gap: 10px;
+  }
+
+  .tree-toolbar {
+    padding: 12px 12px 10px;
+  }
+
+  .tree-toolbar__row {
+    gap: 8px;
+  }
+
+  .tree-toolbar__title {
+    gap: 6px 8px;
+  }
+
+  .tree-toolbar__title h2 {
+    font-size: 15.5px;
+  }
+
+  .tree-toolbar__hint {
+    display: none;
+  }
+
+  .tree-toolbar__actions {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .tree-toolbar__actions .el-button {
+    flex: 1 1 0;
+    padding: 0 6px;
+  }
+
+  .tree-toolbar__row--filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+
+  /* 手机：搜索框 + 筛选折叠按钮；状态 / 执行体 / 隐藏已完成 / 清除 收进可展开区 */
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .filter-search {
+    width: 100%;
+  }
+
+  .filter-search :deep(.el-input__wrapper) {
+    height: 36px;
+  }
+
+  .filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 1px solid var(--tc-line);
+    background: #fff;
+    color: var(--tc-muted);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .filter-toggle.is-active {
+    color: var(--tc-primary);
+    border-color: #c7d2fe;
+    background: var(--tc-primary-soft);
+  }
+
+  .filter-toggle__badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--tc-primary);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .filters-more {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    width: 100%;
+  }
+
+  .filter-status,
+  .filter-category,
+  .filter-assignee {
+    width: 100%;
+  }
+
+  .filter-check {
+    margin-right: 0;
+    height: 32px;
+  }
+
+  .filter-clear {
+    justify-self: end;
+  }
+
+  .view-ops {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .view-ops .el-button {
+    flex: 1;
+    padding: 0 6px;
+  }
+
+  .tree-error {
+    padding: 10px 12px 0;
+  }
+
+  .task-tree {
+    padding: 6px 4px 6px;
+  }
+
+  .task-tree :deep(.el-tree-node__content) {
+    min-height: 40px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    border-radius: 10px;
+  }
+
+  .task-tree :deep(.el-tree-node__expand-icon) {
+    padding: 9px 8px;
+    font-size: 14px;
+  }
+
+  .tree-legend {
+    padding: 10px 12px 12px;
+    gap: 6px 10px;
+    font-size: 11px;
+  }
+
+  .legend-tip {
+    display: none;
   }
 }
 </style>

@@ -95,7 +95,9 @@ const endpointGroups: { name: string; rows: EndpointRow[] }[] = [
   {
     name: "读接口（GET）",
     rows: [
-      { method: "GET", path: "/health", desc: "存活探针：版本、SSE 订阅数、最新事件序号", perm: "公开" },
+      { method: "GET", path: "/health", desc: "健康检查：版本、SSE 订阅数/容量/溢出计数、最新事件序号（/api/v1/health 按设计免令牌）", perm: "公开" },
+      { method: "GET", path: "/healthz（顶层）", desc: "存活探针（liveness）：进程可响应即 200，不触碰数据库；路径为 {base}/healthz，无需令牌（P-84）", perm: "公开" },
+      { method: "GET", path: "/readyz（顶层）", desc: "就绪探针（readiness）：库可写（BEGIN IMMEDIATE 探测）/ broker / 在途请求数；未就绪 503 + {ready:false, coreReady, failing:[…]}；路径为 {base}/readyz，无需令牌（P-84）", perm: "公开" },
       { method: "GET", path: "/meta", desc: "状态、优先级、状态机迁移表、角色、事件类型", perm: "读" },
       { method: "GET", path: "/tree", desc: "四级任务树（主线→里程碑→任务→验收项），支持 status/assignee/mainline/q", perm: "读" },
       { method: "GET", path: "/summary", desc: "总览指标、任务状态计数、执行体在线数、风险项", perm: "读" },
@@ -104,22 +106,28 @@ const endpointGroups: { name: string; rows: EndpointRow[] }[] = [
       { method: "GET", path: "/tasks/{id}/events", desc: "任务事件时间线（最多 500 条）", perm: "读" },
       { method: "GET", path: "/events?after_seq=&limit=&task_id=", desc: "全局增量事件，既是轮询兜底也是增量游标", perm: "读" },
       { method: "GET", path: "/agents", desc: "执行体清单与在线判定（TTL 内最近心跳）", perm: "读" },
-      { method: "GET", path: "/agents/{id}/work", desc: "执行体自助取活：current / ready / waiting（含依赖未满足项）", perm: "读" },
-      { method: "GET", path: "/stream", desc: "SSE 实时事件流（hello + task_event + 15s 心跳注释）", perm: "读（?token=）" },
+      { method: "GET", path: "/agents/{id}/work", desc: "执行体自助取活：current / ready / waiting（含依赖未满足项），并附确定性排序的 next", perm: "读" },
+      { method: "GET", path: "/next", desc: "下一任务：确定性排序（优先级→依赖数→编号）+ 候选清单 + 并行资格 parallel / scope_conflicts；可带 ?agent=", perm: "读" },
+      { method: "GET", path: "/improvements", desc: "AI 知识改进点：10 条（优先 A1~A7 + 低优先 B1~B3）及采纳状态、引用模式卡、关联任务；支持 status/group/q", perm: "读" },
+      { method: "GET", path: "/improvements/{id}", desc: "单个改进点：卡片元信息（状态/主题/V2 落点/主参照/状态说明）+ 关联任务", perm: "读" },
+      { method: "GET", path: "/stream", desc: "SSE 实时事件流（hello + task_event + 15s 心跳；有界队列溢出下发 event: overflow 并断开；Last-Event-ID 有界回放）", perm: "读（?token=）" },
     ],
   },
   {
     name: "任务与验收项写接口",
     rows: [
-      { method: "POST", path: "/tasks", desc: "新建任务，可同时提交验收项列表；编号留空自动 T-001", perm: "owner" },
-      { method: "PATCH", path: "/tasks/{id}", desc: "修改标题、负责人、验收人、优先级、依赖、写范围、引用、SLA", perm: "owner" },
-      { method: "POST", path: "/tasks/{id}/transition", desc: "状态流转 {to, note, reason, ref}：唯一改状态的入口", perm: "按动作（见权限矩阵）" },
-      { method: "POST", path: "/tasks/{id}/progress", desc: "上报进度 {percent?, message}；有验收项时 percent 由完成比例自动计算", perm: "owner / 负责人" },
-      { method: "POST", path: "/tasks/{id}/comment", desc: "追加评论", perm: "任一已登记身份" },
+      { method: "POST", path: "/improvements/{id}/task", desc: "把改进点转为任务（默认落入 MS-IMPROVE 里程碑；标签带改进点编号，幂等：已关联返回既有任务）", perm: "owner" },
+      { method: "POST", path: "/tasks", desc: "新建任务，可同时提交验收项列表；编号留空自动 T-001；写范围与同里程碑 todo/started 任务重叠返回 409 scope_conflict；可带 usage{input_tokens…}", perm: "owner" },
+      { method: "PATCH", path: "/tasks/{id}", desc: "修改标题、负责人、验收人、优先级、依赖、写范围、引用、SLA、usage（显式 null 清空用量）", perm: "owner" },
+      { method: "POST", path: "/tasks/{id}/transition", desc: "状态流转 {to, note, reason, ref, expected_version?, idempotency_key?}：唯一改状态的入口；版本不符 409 version_conflict；同 key 重放返回原结果（idempotent_replay）", perm: "按动作（见权限矩阵）" },
+      { method: "POST", path: "/tasks/{id}/progress", desc: "上报进度 {percent?, message, usage?}；有验收项时 percent 由完成比例自动计算；usage 可只带部分字段", perm: "owner / 负责人" },
+      { method: "POST", path: "/tasks/{id}/comment", desc: "追加评论 {message, kind?}；kind=comment 普通评论、kind=ruling 裁定（事件 task.ruling，P-77）", perm: "任一已登记身份" },
+      { method: "POST", path: "/tasks/{id}/handoff", desc: "控制权转移 {to, reason, note?}：写 task.handed_off 事件（from→to/原因/目标可达性）；目标离线只返回 warnings:[target_offline]，不阻止；终态/未指派/同人返回 409", perm: "owner / 当前负责人" },
+      { method: "POST", path: "/tasks/{id}/reap", desc: "显式回收 {reason?, force?}：释放离线负责人的占卡（任务回 todo、负责人清空、reap_count+1）；在线负责人需 force=true；幂等（重复返回 already:true）；留痕 task.reaped", perm: "owner" },
       { method: "POST", path: "/tasks/{id}/subtasks", desc: "新增验收项（任务进入待验收后不可增删）", perm: "owner / 负责人" },
       { method: "PATCH", path: "/subtasks/{id}", desc: "修改验收项标题 / 说明", perm: "owner / 负责人" },
       { method: "DELETE", path: "/subtasks/{id}", desc: "删除验收项", perm: "owner / 负责人" },
-      { method: "POST", path: "/subtasks/{id}/complete", desc: "完成验收项 {evidence, note}；必须全部完成才能提交验收", perm: "owner / 负责人" },
+      { method: "POST", path: "/subtasks/{id}/complete", desc: "完成验收项 {evidence, note, tests?:{cmd, exit_code}}；tests.exit_code 非 0 返回 409 tests_failed（失败不记账）；提交验收前每项须有 evidence（409 evidence_missing）", perm: "owner / 负责人" },
       { method: "POST", path: "/subtasks/{id}/reopen", desc: "重开验收项 {note}", perm: "owner / 负责人" },
     ],
   },
@@ -273,9 +281,15 @@ async function copy(text: string, label: string): Promise<void> {
           </div>
           <ul class="rules">
             <li><b>唯一改状态入口</b>：<code>POST /tasks/{id}/transition</code>，直接 PATCH status 会被拒绝（字段不在白名单）。</li>
-            <li><b>提交验收门禁</b>：任务配置了验收项时，必须全部完成才允许 <code>started → review</code>（409 <code>subtasks_incomplete</code>），主控也不能绕过。</li>
+            <li><b>提交验收门禁</b>：任务配置了验收项时，必须全部完成才允许 <code>started → review</code>（409 <code>subtasks_incomplete</code>），主控也不能绕过；另加<b>证据门</b>（A3 / P-77）：每项已完成的验收项都必须有 <code>evidence</code>，否则 409 <code>evidence_missing</code>（detail.missing 列出缺证据项）。口径采用 ②：保留执行体 / 负责人可勾选，证据门只拦 <code>submit</code>。</li>
+            <li><b>失败不记账 + 裁定留痕</b>（P-77）：验收项完成可带 <code>tests:{cmd, exit_code}</code>，退出码非 0 返回 409 <code>tests_failed</code>、不记为完成；评论可带 <code>kind=ruling</code>（事件 <code>task.ruling</code>）记录「决定了什么 / 为什么 / 错了的代价」。</li>
+            <li><b>乐观锁与幂等键</b>（A4 / P-15）：<code>transition</code> 可带 <code>expected_version</code>（与当前版本不符 409 <code>version_conflict</code>）与 <code>idempotency_key</code>（同 key 同动作重放返回原结果 + <code>idempotent_replay:true</code>，不重复写事件、不再推进版本；同 key 用于其他请求 409 <code>idempotency_conflict</code>）。</li>
+            <li><b>控制权转移</b>（A5 / P-60）：<code>/handoff</code> 写一条 <code>task.handed_off</code> 事件（from→to、reason、by、target_online），抽屉「交接记录」单列；目标离线只告警（<code>warnings:[target_offline]</code>）不阻止。</li>
+            <li><b>掉线占卡只披露、显式回收</b>（A7 / P-04）：<code>summary.risks</code> 新增 <code>stale_agent</code>（负责人心跳超 TTL 且任务占卡，带 <code>reapable:true</code>）与 <code>overdue</code>（due_at 或 started_at+sla_hours 过期）；不会自动回收，须 Owner 调 <code>/reap</code>（幂等、留痕 <code>task.reaped</code>）。</li>
+            <li><b>用量口径</b>（B3 / P-54）：任务可选 <code>usage</code>（<code>input_tokens / cached_input_tokens / output_tokens / reasoning_output_tokens / total_tokens</code>，非负整数）；未上报保持 <code>null</code>（未知，不补 0）；<code>summary.usage</code> 给出已上报 / 未知任务数、每字段 sum/reported/unknown 与 <code>total_tokens.derived</code>（无 total 时按 input+output 推导）。负值 / 非法字段 422 <code>invalid_usage</code>。</li>
             <li><b>进度口径</b>：有验收项 → 进度 = 完成数 / 总数；无验收项 → 由执行体通过 <code>/progress</code> 上报 <code>percent</code>。容器进度 = 子任务进度均值。</li>
             <li><b>幂等与并发</b>：状态机拒绝重复迁移（409 <code>invalid_transition</code> / <code>no_change</code>）；每次写操作 <code>version+1</code>，事件 <code>seq</code> 单调递增可作增量游标。</li>
+            <li><b>脱敏</b>（B1 / P-26）：事件消息与 data、评论、验收证据、任务说明、<code>tests.cmd</code> 入库前按密钥形态（<code>sk-</code>、<code>Bearer</code>、<code>password=</code>、<code>token=</code>、私钥块、JWT、带口令 URL…）掩码为 <code>***</code>，事件 data 记 <code>redactions</code> 计数；原文不落库。</li>
           </ul>
         </section>
 
@@ -363,6 +377,7 @@ async function copy(text: string, label: string): Promise<void> {
           </div>
           <pre class="code-block code-block--sm"><code>{{ sseSnippet }}</code></pre>
           <p class="panel__note">前端：<code>new EventSource(baseUrl + '/stream')</code>（随部署路径自动适配根路径或 /p/taskcenter 前缀）；服务端每 15 秒发 <code>: ping</code> 保持连接。EventSource 失败时前端自动 6 秒轮询 <code>/events?after_seq=</code>，恢复后切回 SSE。</p>
+          <p class="panel__note">P-68 语义：每个订阅者一个<b>有界队列</b>（<code>TASK_CENTER_SSE_CAPACITY</code>，默认 1000）；队列满时服务端移出该订阅者、清空其积压，只下发 <code>event: overflow</code>（<code>{seq, capacity, reason:"subscriber_overflow"}</code>）后<b>断开本流</b>，不静默丢事件也不阻塞其他订阅者；页面收到 overflow 立即全量刷新并进入轮询兜底。断线重连时浏览器自动带 <code>Last-Event-ID</code>，服务端按 seq 有界回放（<code>TASK_CENTER_SSE_REPLAY_LIMIT</code>，默认 500 条），积压超限则下发 <code>overflow{reason:"replay_truncated"}</code> 让客户端全量刷新。</p>
         </section>
       </aside>
     </div>
@@ -827,19 +842,89 @@ async function copy(text: string, label: string): Promise<void> {
 @media (max-width: 760px) {
   .info-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+    margin-bottom: 12px;
   }
+
+  .info-card {
+    padding: 11px 12px;
+  }
+
+  .info-card__value {
+    word-break: break-all;
+  }
+
+  .head-links {
+    width: 100%;
+  }
+
+  .doc-link {
+    flex: 1 1 auto;
+    justify-content: center;
+    height: 34px;
+  }
+
+  .panel {
+    padding: 13px 12px 15px;
+  }
+
+  .panel__note {
+    font-size: 12px;
+  }
+
+  .copy-btn {
+    height: 32px;
+    padding: 0 11px;
+  }
+
+  .code-block {
+    font-size: 11px;
+    line-height: 1.65;
+    padding: 11px 12px;
+    border-radius: 9px;
+  }
+
+  .code-block--sm {
+    font-size: 10.5px;
+    padding: 10px 11px;
+    max-height: 260px;
+  }
+
+  .state-machine {
+    padding: 10px;
+  }
+
+  .sm-arrow {
+    min-width: 64px;
+  }
+
   .api-row {
     grid-template-columns: 56px minmax(0, 1fr);
+    gap: 6px;
+    padding: 8px 9px;
   }
+
   .api-row .api-desc,
   .api-row .api-perm,
   .api-row--head .api-desc,
   .api-row--head .api-perm {
     display: none;
   }
+
+  .api-path {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
   .matrix__row {
     grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
     font-size: 11px;
+    padding: 8px 9px;
+    gap: 6px;
+  }
+
+  .rules {
+    font-size: 12px;
   }
 }
 </style>

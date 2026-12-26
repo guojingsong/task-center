@@ -15,7 +15,9 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Iterable
 
+from . import __version__
 from . import domain as D
+from . import redaction as R
 from .broker import EventBroker
 from .config import Settings
 from .db import Database
@@ -101,16 +103,129 @@ def _priority(value: Any) -> str:
         raise AppError_(exc.code, exc.message, 422) from exc
 
 
+def _category(value: Any) -> str:
+    try:
+        return D.normalize_category(value)
+    except D.AppError as exc:
+        raise AppError_(exc.code, exc.message, 422) from exc
+
+
+def _category_fields(cat: str, prefix: str = "") -> dict[str, Any]:
+    """类别展示字段：category / category_label / category_color / category_desc。"""
+    key = cat if cat in D.CATEGORY_META else "meta"
+    meta = D.CATEGORY_META[key]
+    return {
+        f"{prefix}category": key,
+        f"{prefix}category_label": meta["label"],
+        f"{prefix}category_color": meta["color"],
+        f"{prefix}category_desc": meta["desc"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # 行转换
 # ---------------------------------------------------------------------------
 TASK_JSON_FIELDS = ("depends_on", "write_scope", "refs", "tags")
+
+# 用量字段（P-54 / B3）：每字段独立可选，缺失/未上报保持 None（未知），不补 0
+USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")
+
+
+def _clean_usage(value: Any) -> dict[str, int] | None:
+    """校验并清洗任务用量：None 表示未知（未上报）；对象内只保留合法的非负整数字段。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise AppError_("invalid_usage", "usage 必须是 JSON 对象（字段可选：" + " / ".join(USAGE_FIELDS) + "）", 422)
+    out: dict[str, int] = {}
+    for key, raw in value.items():
+        if key not in USAGE_FIELDS:
+            raise AppError_(
+                "invalid_usage",
+                f"usage 不支持字段 {key!r}（可选 {', '.join(USAGE_FIELDS)}）",
+                422,
+                detail={"field": key, "allowed": list(USAGE_FIELDS)},
+            )
+        if raw is None:
+            continue  # 显式 null = 该字段未知，不写入（不补 0）
+        if isinstance(raw, bool):
+            raise AppError_("invalid_usage", f"usage.{key} 必须是非负整数（未知请省略该字段）", 422, detail={"field": key, "value": raw})
+        if isinstance(raw, float) and raw.is_integer():
+            raw = int(raw)
+        if not isinstance(raw, int) or raw < 0:
+            raise AppError_("invalid_usage", f"usage.{key} 必须是非负整数（未知请省略该字段，不要用负数或字符串）", 422, detail={"field": key, "value": raw})
+        out[key] = int(raw)
+    return out
+
+
+def _clean_tests(value: Any) -> dict[str, Any] | None:
+    """验收项完成时附带的测试证据（P-77）：{cmd, exit_code}。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise AppError_("invalid_tests", "tests 必须是 JSON 对象：{cmd, exit_code}", 422)
+    cmd = _clean_str(value.get("cmd"))
+    exit_code = value.get("exit_code")
+    if exit_code is not None:
+        if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+            if isinstance(exit_code, float) and exit_code.is_integer():
+                exit_code = int(exit_code)
+            else:
+                raise AppError_("invalid_tests", "tests.exit_code 必须是整数（测试命令退出码）", 422)
+    out: dict[str, Any] = {}
+    if cmd:
+        cmd, _ = R.redact_text(cmd)
+        out["cmd"] = cmd
+    if exit_code is not None:
+        out["exit_code"] = int(exit_code)
+    return out or None
+
+
+def _usage_summary(rows: list[sqlite3.Row]) -> dict[str, Any]:
+    """用量汇总（P-54）：已上报任务按字段独立累加；未上报任务只进 unknown，不参与求和；total_tokens 优先用上报值，否则按 input+output 推导并标 derived。"""
+    reported = 0
+    unknown = 0
+    sums = {f: 0 for f in USAGE_FIELDS}
+    counts = {f: 0 for f in USAGE_FIELDS}
+    total_sum = 0
+    total_reported = 0
+    total_derived = 0
+    for r in rows:
+        if r["status"] == D.CANCELLED:
+            continue
+        u = _j(r["usage"], None)
+        if not isinstance(u, dict):
+            unknown += 1
+            continue
+        reported += 1
+        for f in USAGE_FIELDS:
+            if isinstance(u.get(f), int) and not isinstance(u.get(f), bool):
+                sums[f] += u[f]
+                counts[f] += 1
+        if isinstance(u.get("total_tokens"), int):
+            total_sum += u["total_tokens"]
+            total_reported += 1
+        elif isinstance(u.get("input_tokens"), int) and isinstance(u.get("output_tokens"), int):
+            total_sum += u["input_tokens"] + u["output_tokens"]
+            total_reported += 1
+            total_derived += 1
+    fields = {f: {"sum": sums[f], "reported": counts[f], "unknown": reported - counts[f]} for f in USAGE_FIELDS}
+    fields["total_tokens"] = {"sum": total_sum, "reported": total_reported, "unknown": reported - total_reported, "derived": total_derived}
+    return {
+        "tasks_total": reported + unknown,
+        "tasks_reported": reported,
+        "tasks_unknown": unknown,
+        "fields": fields,
+    }
 
 
 def _task_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     for key in TASK_JSON_FIELDS:
         d[key] = _j(d.get(key), [])
+    d["usage"] = _j(d.get("usage"), None)
+    if not isinstance(d["usage"], dict):
+        d["usage"] = None
     return d
 
 
@@ -152,10 +267,16 @@ def _append_event(
     ts: str | None = None,
 ) -> dict[str, Any]:
     ts = ts or now_iso()
+    # P-26 / B1：事件消息与结构化数据入库前统一脱敏（事件流水会经公网网关下发到浏览器）
+    message, n_msg = R.redact_text(message or "")
+    data_clean, n_data = R.redact_data(data or {})
+    total_redactions = n_msg + n_data
+    if total_redactions:
+        data_clean["redactions"] = int(data_clean.get("redactions", 0) or 0) + total_redactions
     cur = conn.execute(
         "INSERT INTO events(ts, type, entity_type, entity_id, task_id, actor, from_status, to_status, message, data)"
         " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (ts, type, entity_type, entity_id, task_id, actor, from_status, to_status, message, json.dumps(data or {}, ensure_ascii=False)),
+        (ts, type, entity_type, entity_id, task_id, actor, from_status, to_status, message, json.dumps(data_clean, ensure_ascii=False)),
     )
     row = conn.execute("SELECT * FROM events WHERE seq=?", (cur.lastrowid,)).fetchone()
     return _event_dict(row)
@@ -299,6 +420,7 @@ def _subtask_node(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "status": d["status"],
         "done": d["status"] == "done",
         "evidence": d.get("evidence") or "",
+        "tests": _j(d.get("tests") or None, None),
         "done_at": d.get("done_at"),
         "done_by": d.get("done_by"),
         "sort_order": d.get("sort_order", 0),
@@ -326,6 +448,7 @@ def _task_node(
         "status": row["status"],
         "status_label": sm["label"],
         "status_color": sm["color"],
+        **_category_fields(row.get("category") or D.META_CATEGORY),
         "priority": row["priority"],
         "priority_label": pm["label"],
         "priority_color": pm["color"],
@@ -340,6 +463,8 @@ def _task_node(
         "base_commit": row.get("base_commit") or "",
         "sla_hours": row.get("sla_hours"),
         "due_at": row.get("due_at"),
+        "usage": row.get("usage") if isinstance(row.get("usage"), dict) else None,
+        "reap_count": int(row.get("reap_count") or 0),
         "progress": progress,
         "subtask_total": total,
         "subtask_done": done,
@@ -452,7 +577,13 @@ def _build_tree_conn(conn: sqlite3.Connection) -> dict[str, Any]:
     return {"generated_at": now_iso(), "mainlines": out_mainlines}
 
 
-def _prune_tree(tree: dict[str, Any], status: str | None, assignee: str | None, q: str | None) -> dict[str, Any]:
+def _prune_tree(
+    tree: dict[str, Any],
+    status: str | None,
+    assignee: str | None,
+    q: str | None,
+    category: str | None = None,
+) -> dict[str, Any]:
     """按筛选条件裁剪：任务命中才保留，容器无子项则裁掉。"""
     ql = (q or "").strip().lower()
 
@@ -461,15 +592,17 @@ def _prune_tree(tree: dict[str, Any], status: str | None, assignee: str | None, 
             return False
         if assignee and assignee != "all" and t["assignee"] != assignee:
             return False
+        if category and category != "all" and t.get("category") != category:
+            return False
         if ql:
             hay = " ".join(
-                [t["id"], t["title"], t.get("description") or "", t.get("assignee") or "", t.get("assignee_name") or "", " ".join(t.get("tags") or [])]
+                [t["id"], t["title"], t.get("description") or "", t.get("assignee") or "", t.get("assignee_name") or "", t.get("category_label") or "", " ".join(t.get("tags") or [])]
             ).lower()
             if ql not in hay:
                 return False
         return True
 
-    if not (status not in (None, "all") or assignee not in (None, "all") or ql):
+    if not (status not in (None, "all") or assignee not in (None, "all") or category not in (None, "all") or ql):
         return tree
 
     mainlines = []
@@ -539,9 +672,10 @@ def _detail_and_publish(conn: sqlite3.Connection, broker: EventBroker | None, ev
 # ---------------------------------------------------------------------------
 def get_meta(settings: Settings) -> dict[str, Any]:
     return {
-        "version": "2.0.0",
+        "version": __version__,
         "node_types": [{"value": t, "label": D.NODE_TYPE_LABELS[t]} for t in D.NODE_TYPES],
         "statuses": [{"value": s, **D.STATUS_META[s]} for s in D.STATUS_ORDER],
+        "categories": [{"value": c, **D.CATEGORY_META[c]} for c in D.CATEGORY_ORDER],
         "priorities": [{"value": p, **D.PRIORITY_META[p]} for p in D.PRIORITIES],
         "transitions": D.TRANSITIONS,
         "agent_roles": [{"value": r, "label": D.AGENT_ROLE_LABELS[r]} for r in D.AGENT_ROLES],
@@ -557,13 +691,14 @@ def get_tree(
     assignee: str | None = None,
     mainline_id: str | None = None,
     q: str | None = None,
+    category: str | None = None,
 ) -> dict[str, Any]:
     with db.read() as conn:
         tree = _build_tree_conn(conn)
         seq = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM events").fetchone()["m"]
     if mainline_id and mainline_id != "all":
         tree["mainlines"] = [m for m in tree["mainlines"] if m["id"] == mainline_id]
-    tree = _prune_tree(tree, status, assignee, q)
+    tree = _prune_tree(tree, status, assignee, q, category)
     all_tasks = [t for ml in tree["mainlines"] for ms in ml["children"] for t in ms["children"]]
     tree["stats"] = _container_stats(all_tasks)
     tree["seq"] = seq
@@ -577,10 +712,11 @@ def list_tasks(
     mainline_id: str | None = None,
     milestone_id: str | None = None,
     q: str | None = None,
+    category: str | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> dict[str, Any]:
-    tree = get_tree(db, status=status, assignee=assignee, mainline_id=mainline_id, q=q)
+    tree = get_tree(db, status=status, assignee=assignee, mainline_id=mainline_id, q=q, category=category)
     agents = None
     items = []
     for ml in tree["mainlines"]:
@@ -623,6 +759,22 @@ def list_events(db: Database, after_seq: int = 0, limit: int = 100, task_id: str
     return {"seq": latest, "events": events, "count": len(events), "has_more": len(events) == limit}
 
 
+def replay_events(db: Database, after_seq: int, limit: int = 500) -> dict[str, Any]:
+    """SSE 断线续传（P-68 Last-Event-ID）：按 seq 有界回放，返回紧凑事件体与是否被截断。"""
+    cap = max(1, min(int(limit), 2000))
+    with db.read() as conn:
+        latest = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM events").fetchone()["m"]
+        rows = conn.execute("SELECT * FROM events WHERE seq>? ORDER BY seq ASC LIMIT ?", (after_seq, cap + 1)).fetchall()
+    truncated = len(rows) > cap
+    rows = rows[:cap]
+    return {
+        "seq": latest,
+        "events": [_event_to_payload(_event_dict(r)) for r in rows],
+        "truncated": truncated,
+        "limit": cap,
+    }
+
+
 def list_agents(db: Database, settings: Settings) -> list[dict[str, Any]]:
     now = datetime.now().astimezone()
     with db.read() as conn:
@@ -631,11 +783,18 @@ def list_agents(db: Database, settings: Settings) -> list[dict[str, Any]]:
 
 
 def _risks(conn: sqlite3.Connection, settings: Settings, now: datetime) -> list[dict[str, Any]]:
+    """风险清单：阻塞 / 无进展（progress stale）/ 待验收老化 / 负责人离线占卡（stale_agent）/ 超期（overdue）。
+
+    P-04 / A7：负责人离线占卡与超期只在这里披露，不自动回收；回收需 owner 显式 reap（带 reason）。
+    """
     risks: list[dict[str, Any]] = []
     rows = conn.execute("SELECT * FROM tasks WHERE status NOT IN ('done','cancelled') ORDER BY updated_at").fetchall()
+    agents = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM agents").fetchall()}
+    ttl = settings.heartbeat_ttl
     for r in rows:
         t = _task_row(r)
         base = {"task_id": t["id"], "title": t["title"], "assignee": t.get("assignee"), "status": t["status"]}
+        status_label = D.STATUS_META.get(t["status"], {}).get("label", t["status"])
         if t["status"] == D.BLOCKED:
             since = parse_dt(t.get("updated_at"))
             risks.append({**base, "code": "blocked", "level": "danger", "since": _iso_or_none(since), "age_hours": round((now - since).total_seconds() / 3600, 1) if since else None, "message": t.get("blocked_reason") or "任务处于阻塞状态"})
@@ -647,6 +806,40 @@ def _risks(conn: sqlite3.Connection, settings: Settings, now: datetime) -> list[
             since = parse_dt(t.get("submitted_at") or t.get("updated_at"))
             if since and (now - since).total_seconds() > settings.review_aging_hours * 3600:
                 risks.append({**base, "code": "review_aging", "level": "warning", "since": _iso_or_none(since), "age_hours": round((now - since).total_seconds() / 3600, 1), "message": f"待验收超过 {settings.review_aging_hours:g} 小时未判定"})
+        # 负责人离线占卡（A7）：任务处于占卡状态（进行中 / 阻塞）且负责人心跳超时或未登记
+        if t["status"] in (D.STARTED, D.BLOCKED) and t.get("assignee"):
+            ag = agents.get(t["assignee"])
+            hb = parse_dt(ag.get("last_heartbeat_at")) if ag else None
+            online = bool(hb and (now - hb).total_seconds() <= ttl)
+            if not online:
+                age = round((now - hb).total_seconds() / 3600, 1) if hb else None
+                if not ag:
+                    msg = f"负责人 {t['assignee']} 未登记，任务仍处于「{status_label}」占卡"
+                elif hb is None:
+                    msg = f"负责人 {t['assignee']} 从未上报心跳，任务仍处于「{status_label}」占卡"
+                else:
+                    msg = f"负责人 {t['assignee']} 已离线（最近心跳 {hb.strftime('%m-%d %H:%M')}），任务仍处于「{status_label}」占卡"
+                risks.append({**base, "code": "stale_agent", "level": "danger", "since": _iso_or_none(hb), "age_hours": age, "message": msg, "reapable": True, "last_heartbeat_at": ag.get("last_heartbeat_at") if ag else None})
+        # 超期（A7）：due_at 到期，或 started_at + sla_hours 到期（未设 due_at 时用 SLA）
+        due = parse_dt(t.get("due_at"))
+        due_source = "due_at"
+        if due is None and t.get("sla_hours") and t.get("started_at"):
+            started = parse_dt(t.get("started_at"))
+            if started is not None:
+                due = started + timedelta(hours=float(t["sla_hours"]))
+                due_source = "sla"
+        if due is not None and now > due:
+            age = round((now - due).total_seconds() / 3600, 1)
+            risks.append({
+                **base,
+                "code": "overdue",
+                "level": "danger",
+                "since": _iso_or_none(due),
+                "age_hours": age,
+                "due_at": _iso_or_none(due),
+                "due_source": due_source,
+                "message": f"任务已超期 {age:g} 小时（截止 {due.strftime('%Y-%m-%d %H:%M')}，来源 {due_source}）",
+            })
     order = {"danger": 0, "warning": 1}
     risks.sort(key=lambda x: (order.get(x["level"], 9), -(x.get("age_hours") or 0)))
     return risks
@@ -656,7 +849,7 @@ def summary(db: Database, settings: Settings) -> dict[str, Any]:
     now = datetime.now().astimezone()
     with db.read() as conn:
         counts = {s: 0 for s in D.STATUS_ORDER}
-        rows = conn.execute("SELECT status, progress, assignee FROM tasks").fetchall()
+        rows = conn.execute("SELECT status, progress, assignee, category, usage FROM tasks").fetchall()
         for r in rows:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
         total = len(rows)
@@ -681,6 +874,23 @@ def summary(db: Database, settings: Settings) -> dict[str, Any]:
         else:
             item["other"] += 1
 
+    # 三类任务：每类的全量状态分布（概览页状态分布图的数据源）
+    by_category: dict[str, dict[str, Any]] = {}
+    for c in D.CATEGORY_ORDER:
+        meta = D.CATEGORY_META[c]
+        by_category[c] = {
+            "category": c,
+            "label": meta["label"],
+            "color": meta["color"],
+            "total": 0,
+            "by_status": {s: 0 for s in D.STATUS_ORDER},
+        }
+    for r in rows:
+        key = r["category"] if r["category"] in by_category else D.META_CATEGORY
+        item = by_category[key]
+        item["total"] += 1
+        item["by_status"][r["status"]] = item["by_status"].get(r["status"], 0) + 1
+
     return {
         "generated_at": _iso_or_none(now),
         "seq": seq,
@@ -702,6 +912,8 @@ def summary(db: Database, settings: Settings) -> dict[str, Any]:
             "items": [{"id": a["id"], "name": a["name"], "role": a["role"], "online": a["online"], "status": a["status"], "current_task_id": a.get("current_task_id"), "last_heartbeat_at": a.get("last_heartbeat_at")} for a in agents_public],
         },
         "by_assignee": sorted(by_assignee.values(), key=lambda x: x["assignee"]),
+        "by_category": [by_category[c] for c in D.CATEGORY_ORDER],
+        "usage": _usage_summary(rows),
         "risks": risks,
     }
 
@@ -899,6 +1111,139 @@ def _auto_task_id(conn: sqlite3.Connection) -> str:
     return _auto_id(ids, "T-", 3)
 
 
+# ---------------------------------------------------------------------------
+# 写范围门与「下一任务」确定性选择（P-37）
+# ---------------------------------------------------------------------------
+_PRIO_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+
+
+def _scope_root(value: Any) -> str:
+    """写范围归一化：小写、正斜杠、去 ``./`` 前缀与 ``/**`` ``/*`` 后缀。"""
+    s = str(value or "").strip().replace("\\", "/").lower()
+    while s.startswith("./"):
+        s = s[2:]
+    for suffix in ("/**", "/*"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+    return s.rstrip("/")
+
+
+def _scope_overlap(a: str, b: str) -> bool:
+    """按路径段判断重叠：相等，或一方是另一方的前缀目录。"""
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _scope_conflicts(
+    conn: sqlite3.Connection,
+    *,
+    milestone_id: str,
+    scope: list[str],
+    exclude_task_id: str | None = None,
+    statuses: tuple[str, ...] = (D.TODO, D.STARTED),
+) -> list[dict[str, Any]]:
+    roots = [(str(s), _scope_root(s)) for s in scope if _scope_root(s)]
+    if not roots:
+        return []
+    marks = ",".join("?" for _ in statuses)
+    rows = conn.execute(
+        f"SELECT id, title, status, write_scope FROM tasks WHERE milestone_id=? AND status IN ({marks}) ORDER BY id",
+        (milestone_id, *statuses),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if exclude_task_id and r["id"] == exclude_task_id:
+            continue
+        theirs = _clean_list(_j(r["write_scope"], []))
+        hits: list[dict[str, str]] = []
+        for raw, root in roots:
+            for other in theirs:
+                oroot = _scope_root(other)
+                if _scope_overlap(root, oroot):
+                    hits.append({"ours": raw, "theirs": other})
+        if hits:
+            sm = D.STATUS_META.get(r["status"], {})
+            out.append({"task_id": r["id"], "title": r["title"], "status": r["status"], "status_label": sm.get("label", r["status"]), "overlaps": hits[:6]})
+    return out
+
+
+def _require_no_scope_conflict(
+    conn: sqlite3.Connection,
+    milestone_id: str,
+    scope: list[str],
+    *,
+    exclude_task_id: str | None = None,
+) -> None:
+    conflicts = _scope_conflicts(conn, milestone_id=milestone_id, scope=scope, exclude_task_id=exclude_task_id)
+    if conflicts:
+        ids = "、".join(c["task_id"] for c in conflicts[:3])
+        raise AppError_(
+            "scope_conflict",
+            f"写范围与同里程碑内未完成任务冲突（{ids}）：拆分写范围或等待对方完成后再创建/修改",
+            409,
+            detail={"milestone_id": milestone_id, "conflicts": conflicts},
+        )
+
+
+def _pick_next(
+    conn: sqlite3.Connection,
+    rows: list[dict[str, Any]],
+    *,
+    agent_id: str | None = None,
+    done_map: dict[str, int] | None = None,
+    total_map: dict[str, int] | None = None,
+    agents: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """确定性「下一任务」：仅候选 = 待开始 + 依赖全部完成（+ 指定负责人）；
+    排序 = 优先级（P0→P3）→ 依赖数（少优先）→ 任务编号。不靠模型临场决定。"""
+    agents = agents if agents is not None else _load_agents_map(conn)
+    if done_map is None or total_map is None:
+        done_map, total_map = {}, {}
+        for s in conn.execute("SELECT task_id, status FROM subtasks").fetchall():
+            total_map[s["task_id"]] = total_map.get(s["task_id"], 0) + 1
+            if s["status"] == "done":
+                done_map[s["task_id"]] = done_map.get(s["task_id"], 0) + 1
+    status_map = {r["id"]: r["status"] for r in rows}
+    cands: list[dict[str, Any]] = []
+    for t in rows:
+        if t["status"] != D.TODO:
+            continue
+        if agent_id is not None and t.get("assignee") != agent_id:
+            continue
+        unresolved = [d for d in t["depends_on"] if status_map.get(d) != D.DONE]
+        if unresolved:
+            continue
+        done = done_map.get(t["id"], 0)
+        total = total_map.get(t["id"], 0)
+        subs = [{"status": "done"}] * done + [{"status": "todo"}] * (total - done)
+        node = _task_node(t, subs, agents, children=[])
+        # 并行资格（[P]）：写范围非空 + 无未完成依赖（候选已满足）+ 不与在制（started）任务写范围重叠
+        conflicts = _scope_conflicts(conn, milestone_id=t["milestone_id"], scope=t["write_scope"], exclude_task_id=t["id"], statuses=(D.STARTED,))
+        cands.append({**node, "depends_on_count": len(t["depends_on"]), "parallel": bool(t["write_scope"]) and not conflicts, "scope_conflicts": conflicts})
+    cands.sort(key=lambda n: (_PRIO_RANK.get(n.get("priority") or "", 9), n["depends_on_count"], n["id"]))
+    return {
+        "rule": "优先级（P0→P3）→ 依赖数（少优先）→ 任务编号",
+        "candidates": cands,
+        "next": cands[0] if cands else None,
+    }
+
+
+def get_next_task(db: Database, *, agent_id: str | None = None) -> dict[str, Any]:
+    """GET /api/v1/next：给出确定性排序的下一任务与候选清单。"""
+    agent_id = _clean_str(agent_id) or None
+    with db.read() as conn:
+        agent_public = None
+        if agent_id:
+            agent = _get_agent(conn, agent_id)
+            if not agent:
+                raise AppError_("agent_not_found", f"执行体不存在：{agent_id}", 404)
+            agent_public = {"id": agent["id"], "name": agent["name"], "role": agent["role"], "role_label": D.AGENT_ROLE_LABELS.get(agent["role"], agent["role"])}
+        rows = [_task_row(r) for r in conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()]
+        picked = _pick_next(conn, rows, agent_id=agent_id)
+    return {"generated_at": now_iso(), "agent": agent_public, **picked}
+
+
 def create_task(
     db: Database,
     broker: EventBroker | None,
@@ -911,6 +1256,7 @@ def create_task(
     assignee: str | None = None,
     reviewer: str | None = None,
     priority: Any = "P2",
+    category: Any = D.META_CATEGORY,
     depends_on: Any = None,
     write_scope: Any = None,
     refs: Any = None,
@@ -918,6 +1264,7 @@ def create_task(
     base_commit: str = "",
     sla_hours: float | None = None,
     due_at: str | None = None,
+    usage: Any = None,
     subtasks: list[Any] | None = None,
     sort_order: int = 0,
     source: str = "manual",
@@ -929,12 +1276,15 @@ def create_task(
     if not title:
         raise AppError_("invalid_title", "任务标题不能为空", 422)
     prio = _priority(priority)
+    cat = _category(category)
     deps = _clean_list(depends_on)
     scope = _clean_list(write_scope)
     ref_list = _clean_list(refs)
     tag_list = _clean_list(tags)
     assignee = _clean_str(assignee) or None
     reviewer = _clean_str(reviewer) or None
+    usage_clean = _clean_usage(usage)
+    desc_clean, _ = R.redact_text(_clean_str(description))
 
     with db.write() as conn:
         if actor_id is None and source == "import":
@@ -954,18 +1304,21 @@ def create_task(
                 raise AppError_("dependency_self", "任务不能依赖自身", 422)
             _ensure_task(conn, dep)
         _check_dependency_cycle(conn, task_id, deps)
+        if scope and source != "import":
+            _require_no_scope_conflict(conn, milestone_id, scope)
         if sla_hours is not None and float(sla_hours) <= 0:
             raise AppError_("invalid_sla", "SLA 小时数必须大于 0", 422)
 
         conn.execute(
-            "INSERT INTO tasks(id, milestone_id, title, description, status, priority, assignee, reviewer, depends_on, write_scope, refs, tags,"
-            " base_commit, sla_hours, due_at, progress, sort_order, version, source, created_at, created_by, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks(id, milestone_id, title, description, status, category, priority, assignee, reviewer, depends_on, write_scope, refs, tags,"
+            " base_commit, sla_hours, due_at, usage, progress, sort_order, version, source, created_at, created_by, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                task_id, milestone_id, title, _clean_str(description), D.TODO, prio, assignee, reviewer,
+                task_id, milestone_id, title, desc_clean, D.TODO, cat, prio, assignee, reviewer,
                 json.dumps(deps, ensure_ascii=False), json.dumps(scope, ensure_ascii=False),
                 json.dumps(ref_list, ensure_ascii=False), json.dumps(tag_list, ensure_ascii=False),
                 _clean_str(base_commit), float(sla_hours) if sla_hours is not None else None, due_at,
+                None if usage_clean is None else json.dumps(usage_clean, ensure_ascii=False),
                 0, int(sort_order), 1, source, ts, created_by or actor["id"], ts,
             ),
         )
@@ -988,8 +1341,8 @@ def create_task(
         _touch_agent(conn, actor["id"], ts)
         ev = _append_event(
             conn, type="task.created", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"],
-            message=f"创建任务「{title}」：负责人 {assignee or '未指派'}，验收人 {reviewer or '未指派'}，验收项 {len(sub_titles)} 项",
-            data={"milestone_id": milestone_id, "subtask_count": len(sub_titles), "source": source}, ts=ts,
+            message=f"创建任务「{title}」：{D.CATEGORY_META[cat]['label']}，负责人 {assignee or '未指派'}，验收人 {reviewer or '未指派'}，验收项 {len(sub_titles)} 项",
+            data={"milestone_id": milestone_id, "category": cat, "subtask_count": len(sub_titles), "source": source}, ts=ts,
         )
         detail = _detail_conn(conn, task_id)
     _publish(broker, ev)
@@ -998,27 +1351,32 @@ def create_task(
 
 def update_task(db: Database, broker: EventBroker | None, actor_id: str | None, task_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     ts = now_iso()
-    allowed = {"title", "description", "assignee", "reviewer", "priority", "depends_on", "write_scope", "refs", "tags", "base_commit", "sla_hours", "due_at", "milestone_id", "sort_order"}
+    allowed = {"title", "description", "assignee", "reviewer", "priority", "category", "depends_on", "write_scope", "refs", "tags", "base_commit", "sla_hours", "due_at", "usage", "milestone_id", "sort_order"}
     with db.write() as conn:
         actor = _require_actor(conn, actor_id)
         _require_owner(actor, "修改任务定义")
         task = _get_task_row(conn, task_id)
         fields: dict[str, Any] = {}
         for key, value in patch.items():
-            if key not in allowed or value is None and key not in ("assignee", "reviewer", "sla_hours", "due_at"):
+            if key not in allowed or value is None and key not in ("assignee", "reviewer", "sla_hours", "due_at", "usage"):
                 continue
             if key == "title":
                 if not _clean_str(value):
                     raise AppError_("invalid_title", "任务标题不能为空", 422)
                 fields["title"] = _clean_str(value)
             elif key == "description":
-                fields["description"] = _clean_str(value)
+                desc_clean, _ = R.redact_text(_clean_str(value))
+                fields["description"] = desc_clean
+            elif key == "usage":
+                fields["usage"] = None if value is None else json.dumps(_clean_usage(value), ensure_ascii=False)
             elif key in ("assignee", "reviewer"):
                 val = _clean_str(value) or None
                 _ensure_agent_exists(conn, val, key)
                 fields[key] = val
             elif key == "priority":
                 fields["priority"] = _priority(value)
+            elif key == "category":
+                fields["category"] = _category(value)
             elif key == "depends_on":
                 deps = _clean_list(value)
                 if task_id in deps:
@@ -1047,7 +1405,18 @@ def update_task(db: Database, broker: EventBroker | None, actor_id: str | None, 
             elif key == "sort_order":
                 fields["sort_order"] = int(value)
 
-        changed = {k: v for k, v in fields.items() if task.get(k) != v}
+        if task["status"] not in D.TERMINAL_STATUSES and ("write_scope" in fields or "milestone_id" in fields):
+            new_scope = _clean_list(json.loads(fields["write_scope"])) if "write_scope" in fields else task["write_scope"]
+            new_ms = fields.get("milestone_id", task["milestone_id"])
+            if new_scope:
+                _require_no_scope_conflict(conn, new_ms, new_scope, exclude_task_id=task_id)
+        changed: dict[str, Any] = {}
+        for k, v in fields.items():
+            if k == "usage":
+                if _j(v, None) != task.get("usage"):
+                    changed[k] = v
+            elif task.get(k) != v:
+                changed[k] = v
         if not changed:
             raise AppError_("empty_update", "没有实际变化的字段", 422)
         changed["updated_at"] = ts
@@ -1075,6 +1444,8 @@ def transition_task(
     note: str = "",
     reason: str = "",
     ref: str | None = None,
+    expected_version: int | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     try:
         to_status = D.normalize_status(to)
@@ -1084,10 +1455,34 @@ def transition_task(
     note = _clean_str(note)
     reason = _clean_str(reason)
     ref = _clean_str(ref) or None
+    idem_key = _clean_str(idempotency_key) or None
 
     with db.write() as conn:
         actor = _require_actor(conn, actor_id)
+        # A4 / P-15：幂等键——同一 key 的重复流转直接返回当前结果，不重复写事件、不再推进版本号
+        if idem_key:
+            prev = conn.execute("SELECT * FROM idempotency_keys WHERE key=?", (idem_key,)).fetchone()
+            if prev is not None:
+                if prev["action"] == "transition" and prev["task_id"] == task_id and prev["actor"] == actor["id"] and prev["to_status"] == to_status:
+                    detail = _detail_conn(conn, task_id)
+                    detail["idempotent_replay"] = True
+                    detail["idempotency_key"] = idem_key
+                    return detail
+                raise AppError_(
+                    "idempotency_conflict",
+                    f"幂等键 {idem_key} 已用于其他请求（{prev['action']} {prev['task_id']} → {prev['to_status'] or '-'}）",
+                    409,
+                    detail={"key": idem_key, "task_id": prev["task_id"], "action": prev["action"], "to": prev["to_status"]},
+                )
         task = _get_task_row(conn, task_id)
+        # A4 / P-15：乐观锁——请求带的 expected_version 与当前版本不一致即拒绝（重试/并发写入保护）
+        if expected_version is not None and int(expected_version) != int(task["version"]):
+            raise AppError_(
+                "version_conflict",
+                f"任务版本已变化（期望 v{int(expected_version)}，当前 v{task['version']}），请刷新后重试",
+                409,
+                detail={"task_id": task_id, "expected": int(expected_version), "actual": int(task["version"])},
+            )
         from_status = task["status"]
         from_label = D.STATUS_META.get(from_status, {}).get("label", from_status)
         to_label = D.STATUS_META.get(to_status, {}).get("label", to_status)
@@ -1107,6 +1502,17 @@ def transition_task(
             done = sum(1 for s in subs if s["status"] == "done")
             if total and done < total:
                 raise AppError_("subtasks_incomplete", f"还有 {total - done} 项验收项未完成（已完成 {done}/{total}），全部完成后才能提交验收", 409, detail={"done": done, "total": total})
+        # A3 / P-77：证据门——提交验收前每项已完成的验收项都必须有证据（evidence）
+        if tr.get("verb") == "submit":
+            rows = conn.execute("SELECT id, title, evidence FROM subtasks WHERE task_id=? AND status='done' ORDER BY sort_order, id", (task_id,)).fetchall()
+            missing = [{"id": r["id"], "title": r["title"]} for r in rows if not (r["evidence"] or "").strip()]
+            if missing:
+                raise AppError_(
+                    "evidence_missing",
+                    f"还有 {len(missing)} 项验收项缺少证据（evidence），补齐后才能提交验收",
+                    409,
+                    detail={"missing": missing, "done": len(rows)},
+                )
 
         updates: dict[str, Any] = {"status": to_status, "updated_at": ts, "version": task["version"] + 1}
         if to_status == D.STARTED:
@@ -1142,6 +1548,11 @@ def transition_task(
             data={"verb": tr["verb"], "label": tr["label"], "from": from_status, "to": to_status, "reason": reason, "note": note, "ref": ref}, ts=ts,
         )
         _touch_agent(conn, actor["id"], ts)
+        if idem_key:
+            conn.execute(
+                "INSERT INTO idempotency_keys(key, action, task_id, actor, to_status, seq, created_at) VALUES(?,?,?,?,?,?,?)",
+                (idem_key, "transition", task_id, actor["id"], to_status, ev["seq"], ts),
+            )
         detail = _detail_conn(conn, task_id)
     _publish(broker, ev)
     return detail
@@ -1155,10 +1566,12 @@ def progress_task(
     actor_id: str | None,
     percent: int | None = None,
     message: str = "",
+    usage: Any = None,
     source: str = "api",
 ) -> dict[str, Any]:
     ts = now_iso()
     message = _clean_str(message)
+    usage_clean = _clean_usage(usage)
     with db.write() as conn:
         actor = _require_actor(conn, actor_id)
         task = _get_task_row(conn, task_id)
@@ -1178,29 +1591,181 @@ def progress_task(
             if not (0 <= int(percent) <= 100):
                 raise AppError_("invalid_percent", "percent 须在 0~100 之间", 422)
             progress = int(percent)
-        conn.execute(
-            "UPDATE tasks SET progress=?, last_progress_at=?, updated_at=?, version=version+1 WHERE id=?",
-            (progress, ts, ts, task_id),
-        )
+        if usage_clean is not None:
+            conn.execute(
+                "UPDATE tasks SET progress=?, last_progress_at=?, updated_at=?, version=version+1, usage=? WHERE id=?",
+                (progress, ts, ts, json.dumps(usage_clean, ensure_ascii=False), task_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE tasks SET progress=?, last_progress_at=?, updated_at=?, version=version+1 WHERE id=?",
+                (progress, ts, ts, task_id),
+            )
         msg = message or f"进度更新至 {progress}%"
-        ev = _append_event(conn, type="task.progress", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"], to_status=task["status"], message=msg, data={"progress": progress, "percent": percent, "source": source}, ts=ts)
+        data: dict[str, Any] = {"progress": progress, "percent": percent, "source": source}
+        if usage_clean is not None:
+            data["usage"] = usage_clean
+        ev = _append_event(conn, type="task.progress", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"], to_status=task["status"], message=msg, data=data, ts=ts)
         _touch_agent(conn, actor["id"], ts)
         detail = _detail_conn(conn, task_id)
     _publish(broker, ev)
     return detail
 
 
-def comment_task(db: Database, broker: EventBroker | None, task_id: str, *, actor_id: str | None, message: str) -> dict[str, Any]:
+def comment_task(db: Database, broker: EventBroker | None, task_id: str, *, actor_id: str | None, message: str, kind: str = "comment") -> dict[str, Any]:
     ts = now_iso()
     message = _clean_str(message)
     if not message:
         raise AppError_("empty_comment", "评论内容不能为空", 422)
+    kind_clean = _clean_str(kind).lower() or "comment"
+    if kind_clean not in ("comment", "ruling"):
+        raise AppError_("invalid_kind", "评论类型仅支持 comment（普通评论）或 ruling（裁定 / Ruling）", 422)
     with db.write() as conn:
         actor = _require_actor(conn, actor_id)
         _get_task_row(conn, task_id)
-        ev = _append_event(conn, type="task.comment", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"], message=message, ts=ts)
+        ev_type = "task.ruling" if kind_clean == "ruling" else "task.comment"
+        data = {"kind": kind_clean} if kind_clean == "ruling" else None
+        ev = _append_event(conn, type=ev_type, entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"], message=message, data=data, ts=ts)
         _touch_agent(conn, actor["id"], ts)
         detail = _detail_conn(conn, task_id)
+    _publish(broker, ev)
+    return detail
+
+
+def handoff_task(
+    db: Database,
+    broker: EventBroker | None,
+    task_id: str,
+    *,
+    actor_id: str | None,
+    to: str,
+    reason: str,
+    note: str = "",
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """控制权转移（P-60 / A5）：显式 task.handed_off 事件，记录 from→to / 原因 / 目标可达性；目标离线只告警不阻止。"""
+    ts = now_iso()
+    to_id = _clean_str(to)
+    reason = _clean_str(reason)
+    note = _clean_str(note)
+    settings = settings or _default_settings()
+    if not to_id:
+        raise AppError_("invalid_target", "必须指定接手执行体（to）", 422)
+    if not reason:
+        raise AppError_("reason_required", "控制权转移必须填写原因（reason）", 422)
+    now = datetime.now().astimezone()
+    with db.write() as conn:
+        actor = _require_actor(conn, actor_id)
+        task = _get_task_row(conn, task_id)
+        from_status = task["status"]
+        if from_status in D.TERMINAL_STATUSES:
+            raise AppError_("terminal_state", f"任务已处于终态「{D.STATUS_META[from_status]['label']}」，不可转交", 409)
+        target = _get_agent(conn, to_id)
+        if not target:
+            raise AppError_("agent_not_found", f"接手执行体不存在：{to_id}", 404)
+        cur = task.get("assignee")
+        if actor.get("role") != "owner" and cur != actor["id"]:
+            raise AppError_("forbidden", f"仅当前负责人或主控可转交（当前负责人：{cur or '未指派'}）", 403)
+        if not cur:
+            raise AppError_("not_assigned", "任务尚未指派负责人，无法转交（请先指派）", 409)
+        if cur == to_id:
+            raise AppError_("no_change", f"{to_id} 已经是该任务的负责人", 409)
+        target_pub = _agent_public(target, settings, now)
+        target_online = bool(target_pub.get("online"))
+        warnings = [] if target_online else ["target_offline"]
+        conn.execute(
+            "UPDATE tasks SET assignee=?, updated_at=?, version=version+1 WHERE id=?",
+            (to_id, ts, task_id),
+        )
+        note_text = f"控制权转移：{cur} → {to_id}（{reason}）" + (f"；{note}" if note else "")
+        ev = _append_event(
+            conn, type="task.handed_off", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"],
+            from_status=from_status, to_status=from_status, message=note_text,
+            data={
+                "from": cur, "to": to_id, "reason": reason, "note": note, "by": actor["id"],
+                "target_online": target_online, "target_role": target.get("role") or "",
+                "target_last_heartbeat_at": target.get("last_heartbeat_at"),
+            },
+            ts=ts,
+        )
+        _touch_agent(conn, actor["id"], ts)
+        detail = _detail_conn(conn, task_id)
+        detail["warnings"] = warnings
+        detail["handoff"] = {"from": cur, "to": to_id, "reason": reason, "target_online": target_online}
+    _publish(broker, ev)
+    return detail
+
+
+def reap_task(
+    db: Database,
+    broker: EventBroker | None,
+    task_id: str,
+    *,
+    actor_id: str | None,
+    reason: str = "",
+    force: bool = False,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """显式回收（P-04 / A7）：只由 owner 触发，释放负责人占卡（任务回到 todo、负责人清空），幂等且留痕。
+
+    - 负责人离线（心跳超过 TTL / 未登记 / 从未心跳）时允许回收；负责人仍在线需显式 force=true；
+    - 已回收过（todo + 无负责人 + reap_count>0）再次调用返回 already=true，不重复写事件；
+    - 不自动回收：风险清单只披露 stale_agent，回收必须走这里。
+    """
+    ts = now_iso()
+    reason = _clean_str(reason)
+    settings = settings or _default_settings()
+    now = datetime.now().astimezone()
+    with db.write() as conn:
+        actor = _require_actor(conn, actor_id)
+        _require_owner(actor, "回收任务（reap）")
+        task = _get_task_row(conn, task_id)
+        # 幂等：已回收过，直接返回当前结果（不重复写事件）
+        if task["status"] == D.TODO and not task.get("assignee") and int(task.get("reap_count") or 0) > 0:
+            detail = _detail_conn(conn, task_id)
+            detail["reaped"] = False
+            detail["already"] = True
+            return detail
+        if task["status"] not in (D.STARTED, D.BLOCKED):
+            raise AppError_(
+                "not_reapable",
+                f"仅「进行中」或「阻塞」且占卡的任务可回收（当前：{D.STATUS_META.get(task['status'], {}).get('label', task['status'])}）",
+                409,
+                detail={"status": task["status"]},
+            )
+        assignee = task.get("assignee")
+        if not assignee:
+            raise AppError_("not_reapable", "任务没有负责人，无需回收", 409, detail={"status": task["status"], "assignee": None})
+        agent = _get_agent(conn, assignee)
+        online = bool(agent and _agent_public(agent, settings, now).get("online"))
+        if online and not force:
+            raise AppError_(
+                "assignee_online",
+                f"负责人 {assignee} 仍在线（最近心跳 {agent.get('last_heartbeat_at')}），确需回收请带 force=true",
+                409,
+                detail={"assignee": assignee, "last_heartbeat_at": agent.get("last_heartbeat_at")},
+            )
+        new_reap_count = int(task.get("reap_count") or 0) + 1
+        conn.execute(
+            "UPDATE tasks SET status=?, assignee=NULL, started_at=NULL, last_progress_at=NULL, blocked_reason='', reject_reason='',"
+            " reap_count=?, updated_at=?, version=version+1 WHERE id=?",
+            (D.TODO, new_reap_count, ts, task_id),
+        )
+        msg = f"显式回收任务：释放 {assignee} 的占卡（原状态 {D.STATUS_META[task['status']]['label']}，第 {new_reap_count} 次回收）" + (f"；原因：{reason}" if reason else "")
+        ev = _append_event(
+            conn, type="task.reaped", entity_type="task", entity_id=task_id, task_id=task_id, actor=actor["id"],
+            from_status=task["status"], to_status=D.TODO, message=msg,
+            data={
+                "from_status": task["status"], "from_assignee": assignee, "reason": reason,
+                "force": bool(force), "assignee_online": online, "reap_count": new_reap_count,
+            },
+            ts=ts,
+        )
+        _touch_agent(conn, actor["id"], ts)
+        detail = _detail_conn(conn, task_id)
+        detail["reaped"] = True
+        detail["already"] = False
+        detail["reap_count"] = new_reap_count
     _publish(broker, ev)
     return detail
 
@@ -1294,10 +1859,16 @@ def set_subtask_done(
     done: bool,
     evidence: str = "",
     note: str = "",
+    tests: Any = None,
 ) -> dict[str, Any]:
     ts = now_iso()
     evidence = _clean_str(evidence)
+    evidence, _ = R.redact_text(evidence)
     note = _clean_str(note)
+    tests_clean = _clean_tests(tests)
+    if tests_clean and tests_clean.get("exit_code") not in (None, 0):
+        # P-77：失败不记账——测试命令退出码非 0 时验收项不能记为完成
+        raise AppError_("tests_failed", f"测试命令退出码为 {tests_clean.get('exit_code')}（非 0），测试未通过，不能将验收项记为完成", 409, detail={"tests": tests_clean})
     with db.write() as conn:
         actor = _require_actor(conn, actor_id)
         sub = _get_subtask_row(conn, subtask_id)
@@ -1308,7 +1879,10 @@ def set_subtask_done(
                 raise AppError_("invalid_state", f"任务处于「{D.STATUS_META[task['status']]['label']}」时不能勾选验收项（请先开始任务）", 409)
             if sub["status"] == "done":
                 raise AppError_("no_change", f"验收项已完成：{sub['title']}", 409)
-            conn.execute("UPDATE subtasks SET status='done', evidence=?, done_at=?, done_by=?, updated_at=? WHERE id=?", (evidence, ts, actor["id"], ts, subtask_id))
+            conn.execute(
+                "UPDATE subtasks SET status='done', evidence=?, tests=?, done_at=?, done_by=?, updated_at=? WHERE id=?",
+                (evidence, json.dumps(tests_clean, ensure_ascii=False) if tests_clean else "", ts, actor["id"], ts, subtask_id),
+            )
             _recompute_task_progress(conn, task["id"], ts, touch_progress=True)
             ev_type = "subtask.completed"
             msg = note or f"验收项完成：{sub['title']}"
@@ -1317,15 +1891,18 @@ def set_subtask_done(
                 raise AppError_("no_change", f"验收项尚未完成：{sub['title']}", 409)
             if task["status"] not in (D.STARTED, D.BLOCKED, D.REJECTED):
                 raise AppError_("invalid_state", f"任务处于「{D.STATUS_META[task['status']]['label']}」时不能重开验收项", 409)
-            conn.execute("UPDATE subtasks SET status='todo', evidence='', done_at=NULL, done_by=NULL, updated_at=? WHERE id=?", (ts, subtask_id))
+            conn.execute("UPDATE subtasks SET status='todo', evidence='', tests='', done_at=NULL, done_by=NULL, updated_at=? WHERE id=?", (ts, subtask_id))
             _recompute_task_progress(conn, task["id"], ts, touch_progress=task["status"] == D.STARTED)
             ev_type = "subtask.reopened"
             msg = note or f"验收项重开：{sub['title']}"
         _touch_agent(conn, actor["id"], ts)
+        ev_data: dict[str, Any] = {"subtask_id": subtask_id, "title": sub["title"], "evidence": evidence, "note": note}
+        if done and tests_clean:
+            ev_data["tests"] = tests_clean
         ev = _append_event(
             conn, type=ev_type, entity_type="subtask", entity_id=subtask_id, task_id=task["id"], actor=actor["id"],
             from_status="todo" if done else "done", to_status="done" if done else "todo", message=msg,
-            data={"subtask_id": subtask_id, "title": sub["title"], "evidence": evidence, "note": note}, ts=ts,
+            data=ev_data, ts=ts,
         )
         detail = _detail_conn(conn, task["id"])
     _publish(broker, ev)
@@ -1453,12 +2030,16 @@ def get_agent_work(db: Database, agent_id: str, settings: Settings) -> dict[str,
             else:
                 mine.append({"task": node})
         public = _agent_public(agent, settings, now)
+        picked = _pick_next(conn, rows, agent_id=agent_id, done_map=done_map, total_map=total_map, agents=agents)
     return {
         "agent": public,
         "current": mine,
         "ready": ready,
         "waiting": waiting,
+        "next": picked["next"],
+        "next_rule": picked["rule"],
         "hints": {
+            "next": "GET /api/v1/next?agent=<id>",
             "start": "POST /api/v1/tasks/{id}/transition {\"to\":\"started\"}",
             "progress": "POST /api/v1/tasks/{id}/progress {\"message\":\"...\"}",
             "subtask": "POST /api/v1/subtasks/{sid}/complete {\"evidence\":\"file:line\"}",

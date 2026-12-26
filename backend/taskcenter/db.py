@@ -11,7 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+from . import domain as D
+
+SCHEMA_VERSION = 3
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -64,6 +66,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     title           TEXT NOT NULL,
     description     TEXT NOT NULL DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'todo',
+    category        TEXT NOT NULL DEFAULT 'meta',
     priority        TEXT NOT NULL DEFAULT 'P2',
     assignee        TEXT,
     reviewer        TEXT,
@@ -74,6 +77,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_commit     TEXT NOT NULL DEFAULT '',
     sla_hours       REAL,
     due_at          TEXT,
+    usage           TEXT,
+    reap_count      INTEGER NOT NULL DEFAULT 0,
     progress        INTEGER NOT NULL DEFAULT 0,
     started_at      TEXT,
     submitted_at    TEXT,
@@ -92,6 +97,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS idx_tasks_milestone ON tasks(milestone_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee);
+-- idx_tasks_category 由 _migrate 在补齐 category 列后创建（旧库此时尚无该列）
 
 CREATE TABLE IF NOT EXISTS subtasks (
     id          TEXT PRIMARY KEY,
@@ -100,6 +106,7 @@ CREATE TABLE IF NOT EXISTS subtasks (
     description TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'todo',
     evidence    TEXT NOT NULL DEFAULT '',
+    tests       TEXT NOT NULL DEFAULT '',
     done_at     TEXT,
     done_by     TEXT,
     sort_order  INTEGER NOT NULL DEFAULT 0,
@@ -123,6 +130,18 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+
+-- 幂等键（P-15 / A4）：同一 key 的重复请求返回原结果而不重复执行
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key        TEXT PRIMARY KEY,
+    action     TEXT NOT NULL,
+    task_id    TEXT NOT NULL,
+    actor      TEXT NOT NULL,
+    to_status  TEXT,
+    seq        INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idem_task ON idempotency_keys(task_id);
 """
 
 
@@ -136,13 +155,37 @@ class Database:
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript(DDL)
+                self._migrate(conn)
                 conn.execute(
-                    "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                     (str(SCHEMA_VERSION),),
                 )
                 conn.commit()
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """就地把旧库迁到当前版本（按列是否存在判断，幂等）：
+        v1 → v2：tasks.category 并按编号回填历史类别；
+        v2 → v3：tasks.usage（可选用量 JSON）、tasks.reap_count（显式回收次数）、subtasks.tests（验收测试证据）。
+        """
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "category" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'meta'")
+            for row in conn.execute("SELECT id FROM tasks").fetchall():
+                conn.execute(
+                    "UPDATE tasks SET category=? WHERE id=?",
+                    (D.infer_category(row["id"]), row["id"]),
+                )
+        if "usage" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN usage TEXT")
+        if "reap_count" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN reap_count INTEGER NOT NULL DEFAULT 0")
+        sub_cols = {r["name"] for r in conn.execute("PRAGMA table_info(subtasks)").fetchall()}
+        if "tests" not in sub_cols:
+            conn.execute("ALTER TABLE subtasks ADD COLUMN tests TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)")
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=15, check_same_thread=False)

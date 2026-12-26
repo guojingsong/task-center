@@ -73,6 +73,7 @@ export const useTaskStore = defineStore("task", () => {
     keyword: "",
     status: "all" as string,
     assignee: "all" as string,
+    category: "all" as string,
     mainline: "all" as string,
     hideDone: false,
   });
@@ -82,7 +83,12 @@ export const useTaskStore = defineStore("task", () => {
   );
 
   const filterActive = computed(
-    () => filters.status !== "all" || filters.assignee !== "all" || filters.keyword.trim() !== "" || filters.hideDone,
+    () =>
+      filters.status !== "all" ||
+      filters.assignee !== "all" ||
+      filters.category !== "all" ||
+      filters.keyword.trim() !== "" ||
+      filters.hideDone,
   );
 
   const displayTree = computed<MainlineNode[]>(() => {
@@ -99,9 +105,10 @@ export const useTaskStore = defineStore("task", () => {
           tasks = tasks.filter((t) => {
             if (filters.status !== "all" && t.status !== filters.status) return false;
             if (filters.assignee !== "all" && t.assignee !== filters.assignee) return false;
+            if (filters.category !== "all" && t.category !== filters.category) return false;
             if (filters.hideDone && (t.status === "done" || t.status === "cancelled")) return false;
             if (kw) {
-              const hay = [t.id, t.title, t.description, t.assignee_name, ...(t.tags || [])].join(" ").toLowerCase();
+              const hay = [t.id, t.title, t.description, t.assignee_name, t.category_label || "", ...(t.tags || [])].join(" ").toLowerCase();
               if (!hay.includes(kw)) return false;
             }
             return true;
@@ -127,6 +134,17 @@ export const useTaskStore = defineStore("task", () => {
       }
     }
     return map;
+  });
+
+  /** 全量任务（不受筛选影响），附带所属主线/里程碑信息，供概览页图表使用。 */
+  const allTasks = computed<Array<TaskNode & { mainline_id: string; milestone_name: string }>>(() => {
+    const out: Array<TaskNode & { mainline_id: string; milestone_name: string }> = [];
+    for (const ml of tree.value?.mainlines ?? []) {
+      for (const ms of ml.children) {
+        for (const t of ms.children) out.push({ ...t, mainline_id: ml.id, milestone_name: ms.name });
+      }
+    }
+    return out;
   });
 
   const allExpandableUids = computed<string[]>(() => {
@@ -296,6 +314,21 @@ export const useTaskStore = defineStore("task", () => {
         /* 忽略无法解析的事件 */
       }
     });
+    source.addEventListener("overflow", (e: MessageEvent) => {
+      if (es !== source) return;
+      // 服务端有界队列溢出 / 回放积压超限会下发 overflow 并主动断开本流：
+      // 立即按全量刷新恢复，同时用轮询兜底；EventSource 自动重连时浏览器会带上 Last-Event-ID 续传
+      realtime.value = "polling";
+      startPolling();
+      try {
+        const payload = JSON.parse(e.data) as { seq?: number };
+        if (typeof payload.seq === "number" && payload.seq > lastSeq.value) lastSeq.value = payload.seq;
+      } catch {
+        /* 忽略无法解析的溢出负载 */
+      }
+      void refresh();
+      void loadRecentEvents();
+    });
     source.onopen = () => {
       if (es !== source) return;
       realtime.value = "sse";
@@ -373,8 +406,10 @@ export const useTaskStore = defineStore("task", () => {
     await refresh();
   }
 
-  async function completeSubtask(subtaskId: string, evidence: string, note = ""): Promise<void> {
-    const detail = await api.completeSubtask(identity.value.id, subtaskId, { evidence, note });
+  async function completeSubtask(subtaskId: string, evidence: string, note = "", tests?: { cmd?: string; exit_code?: number }): Promise<void> {
+    const body: { evidence: string; note: string; tests?: { cmd?: string; exit_code?: number } } = { evidence, note };
+    if (tests) body.tests = tests;
+    const detail = await api.completeSubtask(identity.value.id, subtaskId, body);
     applyDetail(detail);
     await refresh();
   }
@@ -397,18 +432,33 @@ export const useTaskStore = defineStore("task", () => {
     await refresh();
   }
 
-  async function comment(taskId: string, message: string): Promise<void> {
-    const detail = await api.commentTask(identity.value.id, taskId, message);
+  async function comment(taskId: string, message: string, kind: "comment" | "ruling" = "comment"): Promise<void> {
+    const detail = await api.commentTask(identity.value.id, taskId, message, kind);
     applyDetail(detail);
     await refresh();
   }
 
-  async function reportProgress(taskId: string, percent: number | null, message: string): Promise<void> {
-    const body: { percent?: number; message?: string } = { message };
+  async function reportProgress(taskId: string, percent: number | null, message: string, usage?: Record<string, number>): Promise<void> {
+    const body: { percent?: number; message?: string; usage?: Record<string, number> } = { message };
     if (percent !== null) body.percent = percent;
+    if (usage && Object.keys(usage).length) body.usage = usage;
     const detail = await api.reportProgress(identity.value.id, taskId, body);
     applyDetail(detail);
     await refresh();
+  }
+
+  async function handoff(taskId: string, to: string, reason: string, note = ""): Promise<TaskDetail> {
+    const detail = await api.handoffTask(identity.value.id, taskId, { to, reason, note });
+    applyDetail(detail);
+    await refresh();
+    return detail;
+  }
+
+  async function reap(taskId: string, reason = "", force = false): Promise<TaskDetail> {
+    const detail = await api.reapTask(identity.value.id, taskId, { reason, force });
+    applyDetail(detail);
+    await refresh();
+    return detail;
   }
 
   function actionsFor(task: Pick<TaskNode, "status" | "assignee"> | null | undefined): ActionDef[] {
@@ -455,6 +505,7 @@ export const useTaskStore = defineStore("task", () => {
     filterActive,
     displayTree,
     taskIndex,
+    allTasks,
     allExpandableUids,
     taskContainerUids,
     bootstrap,
@@ -473,6 +524,8 @@ export const useTaskStore = defineStore("task", () => {
     deleteSubtask,
     comment,
     reportProgress,
+    handoff,
+    reap,
     actionsFor,
   };
 });

@@ -2,17 +2,24 @@
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
-import { Connection, Key, Link, Monitor, Tickets } from "@element-plus/icons-vue";
+import { Connection, DataAnalysis, Key, Link, Monitor, Opportunity, Tickets } from "@element-plus/icons-vue";
 import { useTaskStore } from "./stores/task";
 import { fmtClock } from "./lib/format";
+import { useIsMobile } from "./lib/viewport";
 
 const store = useTaskStore();
 const route = useRoute();
+const isMobile = useIsMobile();
 
 const identityId = computed({
   get: () => store.identity.id,
   set: (v: string) => store.setIdentity(v),
 });
+
+/** 手机上只显示编号（如 W1 / mavis-1），桌面显示「编号 · 名称」。 */
+function identityLabel(a: { id: string; name: string }): string {
+  return isMobile.value ? a.id : `${a.id} · ${a.name}`;
+}
 
 const realtimeText = computed(() => {
   switch (store.realtime) {
@@ -33,6 +40,20 @@ const realtimeTitle = computed(() => {
   }
   if (store.realtime === "polling") return "SSE 重连中，当前每 6 秒轮询一次兜底";
   return "正在建立实时连接";
+});
+
+/** 手机顶栏空间有限，实时状态只显示两字短标签（完整文案见 title）。 */
+const realtimeShort = computed(() => {
+  switch (store.realtime) {
+    case "sse":
+      return "实时";
+    case "polling":
+      return "轮询";
+    case "connecting":
+      return "…";
+    default:
+      return "离线";
+  }
 });
 
 const showBanner = computed(() => !store.tree && !!store.lastError);
@@ -74,9 +95,15 @@ onMounted(() => {
         </div>
       </div>
 
-      <nav class="topbar__nav" aria-label="主导航">
+      <nav class="topbar__nav topbar__nav--wide" aria-label="主导航">
+        <RouterLink to="/overview" class="nav-link" :class="{ 'is-active': route.path === '/overview' }">
+          <el-icon :size="15"><DataAnalysis /></el-icon>概览
+        </RouterLink>
         <RouterLink to="/" class="nav-link" :class="{ 'is-active': route.path === '/' }">
           <el-icon :size="15"><Tickets /></el-icon>任务树
+        </RouterLink>
+        <RouterLink to="/improvements" class="nav-link" :class="{ 'is-active': route.path === '/improvements' }">
+          <el-icon :size="15"><Opportunity /></el-icon>改进点
         </RouterLink>
         <RouterLink to="/agents" class="nav-link" :class="{ 'is-active': route.path === '/agents' }">
           <el-icon :size="15"><Monitor /></el-icon>执行体与事件
@@ -89,14 +116,15 @@ onMounted(() => {
       <div class="topbar__spacer" />
 
       <div class="topbar__right">
-        <span class="realtime-pill" :class="`realtime-pill--${store.realtime}`" :title="realtimeTitle">
+        <span class="realtime-pill" :class="`realtime-pill--${store.realtime}`" :title="realtimeTitle" role="status">
           <span class="realtime-pill__dot" />
-          {{ realtimeText }}
+          <span class="realtime-pill__text">{{ realtimeText }}</span>
+          <span class="realtime-pill__short">{{ realtimeShort }}</span>
         </span>
         <div class="identity-wrap">
           <span class="identity-wrap__label">当前身份</span>
-          <el-select v-model="identityId" class="identity-select" filterable>
-            <el-option v-for="a in store.identityCatalog" :key="a.id" :value="a.id" :label="`${a.id} · ${a.name}`">
+          <el-select v-model="identityId" class="identity-select" filterable :aria-label="`当前身份：${store.identity.id}`">
+            <el-option v-for="a in store.identityCatalog" :key="a.id" :value="a.id" :label="identityLabel(a)">
               <div class="ident-opt">
                 <span class="ident-opt__id mono">{{ a.id }}</span>
                 <span class="ident-opt__name">{{ a.name }}</span>
@@ -123,6 +151,30 @@ onMounted(() => {
     <main class="app-main">
       <router-view />
     </main>
+
+    <!-- 手机端底部标签栏（桌面隐藏） -->
+    <nav class="tabbar" aria-label="页面切换">
+      <RouterLink to="/overview" class="tab-item" :class="{ 'is-active': route.path === '/overview' }">
+        <el-icon :size="20"><DataAnalysis /></el-icon>
+        <span>概览</span>
+      </RouterLink>
+      <RouterLink to="/" class="tab-item" :class="{ 'is-active': route.path === '/' }">
+        <el-icon :size="20"><Tickets /></el-icon>
+        <span>任务树</span>
+      </RouterLink>
+      <RouterLink to="/improvements" class="tab-item" :class="{ 'is-active': route.path === '/improvements' }">
+        <el-icon :size="20"><Opportunity /></el-icon>
+        <span>改进点</span>
+      </RouterLink>
+      <RouterLink to="/agents" class="tab-item" :class="{ 'is-active': route.path === '/agents' }">
+        <el-icon :size="20"><Monitor /></el-icon>
+        <span>执行体</span>
+      </RouterLink>
+      <RouterLink to="/api-guide" class="tab-item" :class="{ 'is-active': route.path === '/api-guide' }">
+        <el-icon :size="20"><Link /></el-icon>
+        <span>接口指南</span>
+      </RouterLink>
+    </nav>
 
     <el-dialog v-model="tokenOpen" title="访问令牌" width="460px" append-to-body>
       <p class="token-note">
@@ -151,6 +203,15 @@ onMounted(() => {
 
 .app-banner .el-alert {
   flex: 1;
+}
+
+.tabbar {
+  display: none;
+}
+
+/* 手机端才显示的短标签 */
+.realtime-pill__short {
+  display: none;
 }
 
 .ident-opt {
@@ -197,5 +258,109 @@ onMounted(() => {
   border-radius: 4px;
   padding: 1px 5px;
   color: #334155;
+}
+
+/* ---------- 手机（≤ 768px） ---------- */
+@media (max-width: 768px) {
+  .topbar {
+    height: 54px;
+    gap: 8px;
+    padding: 0 12px;
+    box-shadow: 0 4px 14px -12px rgba(15, 23, 42, 0.4);
+  }
+
+  .topbar__nav--wide {
+    display: none;
+  }
+
+  .brand {
+    gap: 8px;
+  }
+
+  .brand__mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  .brand__name {
+    font-size: 15px;
+  }
+
+  .brand__sub {
+    display: none;
+  }
+
+  .topbar__right {
+    gap: 8px;
+  }
+
+  /* 实时状态在手机顶栏显示「呼吸点 + 两字短标签」 */
+  .realtime-pill {
+    height: 28px;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+
+  .realtime-pill__text {
+    display: none;
+  }
+
+  .realtime-pill__short {
+    display: inline;
+  }
+
+  .identity-select {
+    width: 108px;
+  }
+
+  .icon-ghost-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .app-banner {
+    padding: 0 12px;
+  }
+
+  /* 底部标签栏 */
+  .tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    display: flex;
+    gap: 4px;
+    padding: 6px 8px calc(6px + var(--tc-safe-bottom));
+    background: rgba(255, 255, 255, 0.94);
+    -webkit-backdrop-filter: saturate(180%) blur(14px);
+    backdrop-filter: saturate(180%) blur(14px);
+    border-top: 1px solid var(--tc-line);
+    box-shadow: 0 -8px 24px -20px rgba(15, 23, 42, 0.35);
+  }
+
+  .tab-item {
+    flex: 1;
+    min-width: 0;
+    height: 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 11px;
+    color: var(--tc-muted);
+    font-size: 11px;
+    font-weight: 500;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .tab-item.is-active {
+    color: var(--tc-primary);
+    background: var(--tc-primary-soft);
+    font-weight: 600;
+  }
 }
 </style>

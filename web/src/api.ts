@@ -3,6 +3,8 @@ import type {
   Agent,
   AgentsResponse,
   ApiErrorShape,
+  ImprovementTaskResult,
+  ImprovementsResponse,
   Meta,
   Status,
   Summary,
@@ -111,7 +113,7 @@ function qs(params: Record<string, string | number | undefined | null>): string 
 export const api = {
   fetchMeta: () => request<Meta>("GET", "/meta"),
   fetchHealth: () => request<Record<string, any>>("GET", "/health"),
-  fetchTree: (params: { status?: string; assignee?: string; mainline?: string; q?: string } = {}) =>
+  fetchTree: (params: { status?: string; assignee?: string; mainline?: string; category?: string; q?: string } = {}) =>
     request<TreeResponse>("GET", `/tree${qs(params)}`),
   fetchSummary: () => request<Summary>("GET", "/summary"),
   fetchAgents: () => request<AgentsResponse>("GET", "/agents"),
@@ -123,6 +125,11 @@ export const api = {
     ),
   fetchAgentWork: (id: string) => request<Record<string, any>>("GET", `/agents/${encodeURIComponent(id)}/work`),
 
+  fetchImprovements: (params: { status?: string; group?: string; q?: string } = {}) =>
+    request<ImprovementsResponse>("GET", `/improvements${qs(params)}`),
+  improvementToTask: (actor: string, id: string, body: Record<string, unknown> = {}) =>
+    request<ImprovementTaskResult>("POST", `/improvements/${encodeURIComponent(id)}/task`, { actor, body }),
+
   createMainline: (actor: string, body: Record<string, unknown>) => request<any>("POST", "/mainlines", { actor, body }),
   updateMainline: (actor: string, id: string, body: Record<string, unknown>) =>
     request<any>("PATCH", `/mainlines/${encodeURIComponent(id)}`, { actor, body }),
@@ -133,12 +140,21 @@ export const api = {
   createTask: (actor: string, body: Record<string, unknown>) => request<TaskDetail>("POST", "/tasks", { actor, body }),
   updateTask: (actor: string, id: string, body: Record<string, unknown>) =>
     request<TaskDetail>("PATCH", `/tasks/${encodeURIComponent(id)}`, { actor, body }),
-  transitionTask: (actor: string, id: string, body: { to: Status; note?: string; reason?: string; ref?: string }) =>
-    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/transition`, { actor, body }),
-  reportProgress: (actor: string, id: string, body: { percent?: number; message?: string }) =>
+  transitionTask: (
+    actor: string,
+    id: string,
+    body: { to: Status; note?: string; reason?: string; ref?: string; expected_version?: number; idempotency_key?: string },
+  ) => request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/transition`, { actor, body }),
+  reportProgress: (actor: string, id: string, body: { percent?: number; message?: string; usage?: Record<string, number> }) =>
     request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/progress`, { actor, body }),
-  commentTask: (actor: string, id: string, message: string) =>
-    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/comment`, { actor, body: { message } }),
+  commentTask: (actor: string, id: string, message: string, kind: "comment" | "ruling" = "comment") =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/comment`, { actor, body: { message, kind } }),
+  /** 控制权转移（P-60 / A5）：响应可能带 warnings（target_offline） */
+  handoffTask: (actor: string, id: string, body: { to: string; reason: string; note?: string }) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/handoff`, { actor, body }),
+  /** 显式回收（P-04 / A7）：Owner 释放离线负责人的占卡，幂等 */
+  reapTask: (actor: string, id: string, body: { reason?: string; force?: boolean } = {}) =>
+    request<TaskDetail>("POST", `/tasks/${encodeURIComponent(id)}/reap`, { actor, body }),
 
   addSubtask: (actor: string, taskId: string, body: { title: string; description?: string }) =>
     request<TaskDetail>("POST", `/tasks/${encodeURIComponent(taskId)}/subtasks`, { actor, body }),
@@ -146,7 +162,7 @@ export const api = {
     request<TaskDetail>("PATCH", `/subtasks/${encodeURIComponent(subtaskId)}`, { actor, body }),
   deleteSubtask: (actor: string, subtaskId: string) =>
     request<TaskDetail>("DELETE", `/subtasks/${encodeURIComponent(subtaskId)}`, { actor }),
-  completeSubtask: (actor: string, subtaskId: string, body: { evidence?: string; note?: string }) =>
+  completeSubtask: (actor: string, subtaskId: string, body: { evidence?: string; note?: string; tests?: { cmd?: string; exit_code?: number } }) =>
     request<TaskDetail>("POST", `/subtasks/${encodeURIComponent(subtaskId)}/complete`, { actor, body }),
   reopenSubtask: (actor: string, subtaskId: string, body: { note?: string } = {}) =>
     request<TaskDetail>("POST", `/subtasks/${encodeURIComponent(subtaskId)}/reopen`, { actor, body }),

@@ -7,10 +7,14 @@ import { useTaskStore } from "../stores/task";
 import { ApiError, curlForTransition } from "../api";
 import { actionButtonType, canEditTask } from "../lib/rules";
 import { fmtDateTime, fmtShort } from "../lib/format";
+import { useIsMobile } from "../lib/viewport";
 import type { ActionDef, Status, SubtaskNode, TaskEvent, TaskNode } from "../types";
 
 const store = useTaskStore();
 const emit = defineEmits<{ (e: "action", task: TaskNode, action: ActionDef): void }>();
+const isMobile = useIsMobile();
+/** 手机全屏抽屉，桌面 660px。 */
+const drawerSize = computed(() => (isMobile.value ? "100%" : "660px"));
 
 const open = computed({
   get: () => store.selectedId !== null,
@@ -24,15 +28,50 @@ const actions = computed<ActionDef[]>(() => (task.value ? store.actionsFor(task.
 const canEdit = computed(() => canEditTask(store.identity, task.value?.assignee ?? null));
 const canManageAc = computed(() => canEdit.value && !!task.value && !["review", "accepted", "done", "cancelled"].includes(task.value.status));
 const canCheckAc = computed(() => canEdit.value && !!task.value && ["started", "blocked"].includes(task.value.status));
+/** A5：当前负责人或主控可转交（任务末态不可转）；A7：仅主控可显式回收占卡任务。 */
+const isOwner = computed(() => store.identity.role === "owner");
+const canHandoff = computed(
+  () => !!task.value && !!task.value.assignee && !["done", "cancelled"].includes(task.value.status) && (isOwner.value || task.value.assignee === store.identity.id),
+);
+const canReap = computed(() => isOwner.value && !!task.value && !!task.value.assignee && ["started", "blocked"].includes(task.value.status));
+const handoffCandidates = computed(() => store.agents.filter((a) => a.id !== task.value?.assignee));
+const handoffEvents = computed(() => (detail.value?.events ?? []).filter((e) => e.type === "task.handed_off"));
+
+const USAGE_LABELS: Record<string, string> = {
+  input_tokens: "输入",
+  cached_input_tokens: "缓存输入",
+  output_tokens: "输出",
+  reasoning_output_tokens: "推理输出",
+  total_tokens: "合计",
+};
+const usageRows = computed(() => {
+  const u = task.value?.usage;
+  if (!u) return [];
+  return Object.entries(u).map(([k, v]) => ({ key: k, label: USAGE_LABELS[k] || k, value: Number(v).toLocaleString("en-US") }));
+});
 
 const completingId = ref("");
 const evidenceInput = ref("");
+const testCmd = ref("");
+const testExit = ref("");
 const newSubtaskTitle = ref("");
 const commentText = ref("");
+const commentKind = ref<"comment" | "ruling">("comment");
 const progressPercent = ref(0);
 const progressMsg = ref("");
+const progressUsageIn = ref("");
+const progressUsageOut = ref("");
 const busy = ref(false);
 const localError = ref("");
+
+/** 转交 / 回收弹窗 */
+const handoffVisible = ref(false);
+const handoffTo = ref("");
+const handoffReason = ref("");
+const handoffNote = ref("");
+const reapVisible = ref(false);
+const reapReason = ref("");
+const reapForce = ref(false);
 
 const STATUS_FALLBACK: Record<string, { label: string; color: string }> = {
   todo: { label: "待开始", color: "#64748b" },
@@ -66,6 +105,10 @@ function eventColor(ev: TaskEvent): string {
   if (ev.type === "task.created") return "#3451b2";
   if (ev.type === "task.progress") return "#2563eb";
   if (ev.type === "task.updated") return "#7c3aed";
+  if (ev.type === "task.handed_off") return "#0ea5e9";
+  if (ev.type === "task.ruling") return "#7c3aed";
+  if (ev.type === "task.reaped") return "#dc2626";
+  if (ev.type === "task.comment") return "#64748b";
   return "#94a3b8";
 }
 
@@ -95,16 +138,37 @@ function startComplete(sub: SubtaskNode): void {
   clearLocal();
   completingId.value = sub.id;
   evidenceInput.value = sub.evidence || "";
+  testCmd.value = sub.tests?.cmd || "";
+  testExit.value = sub.tests?.exit_code !== undefined && sub.tests?.exit_code !== null ? String(sub.tests.exit_code) : "";
 }
 
 async function confirmComplete(sub: SubtaskNode): Promise<void> {
   clearLocal();
+  // 可选测试证据（P-77）：{cmd, exit_code}；退出码非 0 由服务端拒绝（失败不记账）
+  let tests: { cmd?: string; exit_code?: number } | undefined;
+  const cmd = testCmd.value.trim();
+  const exitRaw = testExit.value.trim();
+  if (cmd || exitRaw !== "") {
+    tests = {};
+    if (cmd) tests.cmd = cmd;
+    if (exitRaw !== "") {
+      if (!/^-?\d+$/.test(exitRaw)) {
+        localError.value = "测试退出码必须是整数（如 0）";
+        return;
+      }
+      tests.exit_code = Number(exitRaw);
+    }
+  }
+  const evidence = evidenceInput.value.trim();
   busy.value = true;
   try {
-    await store.completeSubtask(sub.id, evidenceInput.value.trim());
+    await store.completeSubtask(sub.id, evidence, "", tests);
     completingId.value = "";
     evidenceInput.value = "";
-    ElMessage.success(`已完成 ${sub.id}`);
+    testCmd.value = "";
+    testExit.value = "";
+    if (evidence) ElMessage.success(`已完成 ${sub.id}`);
+    else ElMessage.warning(`已勾选 ${sub.id}，但未填证据：提交验收前需补齐 evidence（证据门）`);
   } catch (e) {
     handleError(e);
   } finally {
@@ -155,8 +219,11 @@ async function submitComment(): Promise<void> {
   if (!msg || !task.value) return;
   busy.value = true;
   try {
-    await store.comment(task.value.id, msg);
+    const kind = commentKind.value;
+    await store.comment(task.value.id, msg, kind);
     commentText.value = "";
+    commentKind.value = "comment";
+    ElMessage.success(kind === "ruling" ? "裁定已记入时间线" : "评论已发布");
   } catch (e) {
     handleError(e);
   } finally {
@@ -167,13 +234,86 @@ async function submitComment(): Promise<void> {
 async function submitProgress(): Promise<void> {
   clearLocal();
   if (!task.value) return;
+  // 可选用量（P-54 / B3）：留空即未知，不上报 0
+  const usage: Record<string, number> = {};
+  for (const [key, raw] of [
+    ["input_tokens", progressUsageIn.value],
+    ["output_tokens", progressUsageOut.value],
+  ] as const) {
+    const text = String(raw).trim();
+    if (text === "") continue;
+    if (!/^\d+$/.test(text)) {
+      localError.value = `用量 ${key} 必须是非负整数（未知请留空，不要填 0 代替）`;
+      return;
+    }
+    usage[key] = Number(text);
+  }
   busy.value = true;
   try {
-    await store.reportProgress(task.value.id, progressPercent.value, progressMsg.value.trim());
+    await store.reportProgress(task.value.id, progressPercent.value, progressMsg.value.trim(), Object.keys(usage).length ? usage : undefined);
     progressMsg.value = "";
+    progressUsageIn.value = "";
+    progressUsageOut.value = "";
     ElMessage.success("进度已上报");
   } catch (e) {
     handleError(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function openHandoff(): void {
+  clearLocal();
+  handoffTo.value = handoffCandidates.value[0]?.id || "";
+  handoffReason.value = "";
+  handoffNote.value = "";
+  handoffVisible.value = true;
+}
+
+async function confirmHandoff(): Promise<void> {
+  clearLocal();
+  if (!task.value) return;
+  if (!handoffTo.value) {
+    localError.value = "请选择接手执行体";
+    return;
+  }
+  if (!handoffReason.value.trim()) {
+    localError.value = "请填写转交原因（必填）";
+    return;
+  }
+  busy.value = true;
+  try {
+    const d = await store.handoff(task.value.id, handoffTo.value, handoffReason.value.trim(), handoffNote.value.trim());
+    handoffVisible.value = false;
+    if ((d.warnings || []).includes("target_offline")) ElMessage.warning(`已转交给 ${handoffTo.value}，但接手人当前离线（target_offline 告警，不阻止转交）`);
+    else ElMessage.success(`控制权已转交给 ${handoffTo.value}`);
+  } catch (e) {
+    handleError(e);
+    ElMessage.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+function openReap(): void {
+  clearLocal();
+  reapReason.value = "";
+  reapForce.value = false;
+  reapVisible.value = true;
+}
+
+async function confirmReap(): Promise<void> {
+  clearLocal();
+  if (!task.value) return;
+  busy.value = true;
+  try {
+    const d = await store.reap(task.value.id, reapReason.value.trim(), reapForce.value);
+    reapVisible.value = false;
+    if (d.already) ElMessage.info("该任务此前已被回收（幂等返回，未重复执行）");
+    else ElMessage.success("已回收：任务回到待开始、负责人已清空，验收项与进度保留");
+  } catch (e) {
+    handleError(e);
+    ElMessage.error(e instanceof Error ? e.message : String(e));
   } finally {
     busy.value = false;
   }
@@ -204,9 +344,9 @@ function openTask(id: string): void {
 </script>
 
 <template>
-  <el-drawer v-model="open" size="660px" :with-header="false" append-to-body class="task-drawer">
+  <el-drawer v-model="open" :size="drawerSize" :with-header="false" append-to-body class="task-drawer">
     <div v-if="detail && task" class="drawer">
-      <header class="drawer__head">
+      <header class="drawer__head" :style="{ '--st-color': task.status_color }">
         <div class="drawer__crumb">
           <template v-if="detail.mainline">
             <span class="crumb-item"><i class="crumb-dot" :style="{ background: detail.mainline.color }" />{{ detail.mainline.name }}</span>
@@ -223,6 +363,7 @@ function openTask(id: string): void {
           <span class="drawer__code">{{ task.id }}</span>
           <StateTag :status="task.status" :label="task.status_label" :color="task.status_color" />
           <span class="prio-tag" :style="{ color: task.priority_color, background: `${task.priority_color}14`, borderColor: `${task.priority_color}33` }">{{ task.priority }}</span>
+          <span class="drawer__cat" :style="{ color: task.category_color, background: `${task.category_color}12`, borderColor: `${task.category_color}33` }" :title="task.category_desc">{{ task.category_label }}</span>
           <span v-if="task.source === 'v2-import'" class="drawer__source">V2 导入</span>
         </div>
         <h2 class="drawer__title">{{ task.title }}</h2>
@@ -237,7 +378,9 @@ function openTask(id: string): void {
           >
             {{ a.label }}
           </el-button>
-          <span v-if="!actions.length" class="drawer__no-action">身份 {{ store.identity.id }} 当前无可执行动作</span>
+          <el-button v-if="canHandoff" size="small" plain @click="openHandoff">转交</el-button>
+          <el-button v-if="canReap" size="small" type="danger" plain @click="openReap">回收</el-button>
+          <span v-if="!actions.length && !canHandoff && !canReap" class="drawer__no-action">身份 {{ store.identity.id }} 当前无可执行动作</span>
           <span class="drawer__spacer" />
           <el-button text size="small" @click="copyCurl">
             <el-icon style="margin-right: 4px"><CopyDocument /></el-icon>复制调用
@@ -267,6 +410,13 @@ function openTask(id: string): void {
         <section class="block">
           <h3 class="block__title">任务信息</h3>
           <dl class="meta-grid">
+            <div class="meta-item">
+              <dt>类别</dt>
+              <dd>
+                <span class="drawer__cat drawer__cat--inline" :style="{ color: task.category_color, background: `${task.category_color}12`, borderColor: `${task.category_color}33` }">{{ task.category_label }}</span>
+                <span class="cat-desc">{{ task.category_desc }}</span>
+              </dd>
+            </div>
             <div class="meta-item">
               <dt>负责人</dt>
               <dd>{{ task.assignee_name || "未指派" }} <span v-if="task.assignee" class="mono muted">({{ task.assignee }})</span></dd>
@@ -319,6 +469,19 @@ function openTask(id: string): void {
               <dt>引用</dt>
               <dd class="chips"><span v-for="r in task.refs" :key="r" class="chip-tag">{{ r }}</span></dd>
             </div>
+            <div class="meta-item meta-item--full">
+              <dt>用量</dt>
+              <dd class="usage-row">
+                <template v-if="usageRows.length">
+                  <span v-for="u in usageRows" :key="u.key" class="usage-chip">
+                    <span class="usage-chip__k">{{ u.label }}</span>
+                    <b class="mono">{{ u.value }}</b>
+                  </span>
+                </template>
+                <span v-else class="muted">未上报（未知，不补 0）</span>
+                <span v-if="task.reap_count" class="muted usage-reaped">· 已被显式回收 {{ task.reap_count }} 次</span>
+              </dd>
+            </div>
           </dl>
         </section>
 
@@ -330,7 +493,7 @@ function openTask(id: string): void {
         <section class="block">
           <div class="block__head">
             <h3 class="block__title">验收项 <span class="count">{{ task.subtask_done }}/{{ task.subtask_total }}</span></h3>
-            <span class="block__hint">全部完成后才能提交验收</span>
+            <span class="block__hint">全部完成且每项都有证据，才能提交验收</span>
           </div>
           <div v-if="!detail.subtasks.length" class="empty-hint">尚未拆分验收项</div>
           <div v-else class="sub-list">
@@ -343,6 +506,10 @@ function openTask(id: string): void {
                     <span class="sub-item__title">{{ sub.title }}</span>
                   </div>
                   <div v-if="sub.evidence" class="sub-item__evidence"><b>证据</b> {{ sub.evidence }}</div>
+                  <div v-else-if="sub.done" class="sub-item__evidence sub-item__evidence--missing"><b>证据</b> 缺失：补齐后才能提交验收</div>
+                  <div v-if="sub.tests" class="sub-item__evidence">
+                    <b>测试</b> <span class="mono">{{ sub.tests.cmd || "（未填命令）" }}</span> → 退出码 {{ sub.tests.exit_code ?? "—" }}
+                  </div>
                   <div v-if="sub.done" class="sub-item__meta">由 <span class="mono">{{ sub.done_by }}</span> 完成 · {{ fmtShort(sub.done_at) }}</div>
                 </div>
                 <div class="sub-item__ops">
@@ -351,10 +518,17 @@ function openTask(id: string): void {
                   <el-button v-if="canManageAc" size="small" text type="danger" @click="removeSub(sub)">删除</el-button>
                 </div>
               </div>
-              <div v-if="completingId === sub.id" class="sub-item__editor">
-                <el-input v-model="evidenceInput" size="small" placeholder="证据（可选）：file:line / 测试 id / 命令输出摘要" @keyup.enter="confirmComplete(sub)" />
-                <el-button size="small" type="primary" :loading="busy" @click="confirmComplete(sub)">确认完成</el-button>
-                <el-button size="small" @click="completingId = ''">取消</el-button>
+              <div v-if="completingId === sub.id" class="sub-item__editor sub-item__editor--col">
+                <el-input v-model="evidenceInput" size="small" placeholder="证据（提交验收前必填）：file:line / 测试 id / 命令输出摘要" @keyup.enter="confirmComplete(sub)" />
+                <div class="sub-item__tests">
+                  <el-input v-model="testCmd" size="small" placeholder="验证命令（可选），如 pytest -q" />
+                  <el-input v-model="testExit" size="small" placeholder="退出码（0 通过）" style="width: 132px" />
+                </div>
+                <div class="sub-item__editor-ops">
+                  <el-button size="small" type="primary" :loading="busy" @click="confirmComplete(sub)">确认完成</el-button>
+                  <el-button size="small" @click="completingId = ''">取消</el-button>
+                  <span class="block__hint">退出码非 0 会被拒绝（失败不记账）</span>
+                </div>
               </div>
             </div>
           </div>
@@ -370,6 +544,11 @@ function openTask(id: string): void {
             <el-input-number v-model="progressPercent" :min="0" :max="100" :step="5" size="small" style="width: 108px" />
             <el-input v-model="progressMsg" size="small" placeholder="进展说明（可选）" @keyup.enter="submitProgress" />
             <el-button size="small" type="primary" :loading="busy" @click="submitProgress">上报</el-button>
+          </div>
+          <div class="progress-report progress-report--usage">
+            <el-input v-model="progressUsageIn" size="small" placeholder="input_tokens（可选）" style="width: 140px" />
+            <el-input v-model="progressUsageOut" size="small" placeholder="output_tokens（可选）" style="width: 148px" />
+            <span class="block__hint">用量：未知留空，不补 0</span>
           </div>
         </section>
 
@@ -391,6 +570,23 @@ function openTask(id: string): void {
                 <span class="dep-link__title">{{ d.title }}</span>
                 <span class="dep-link__status" :style="{ color: statusColor(d.status) }">{{ d.status_label }}</span>
               </button>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="handoffEvents.length" class="block">
+          <div class="block__head">
+            <h3 class="block__title">交接记录 <span class="count">{{ handoffEvents.length }}</span></h3>
+            <span class="block__hint">控制权转移（task.handed_off）</span>
+          </div>
+          <div class="handoff-list">
+            <div v-for="ev in handoffEvents" :key="ev.seq" class="handoff-item">
+              <div class="handoff-item__head">
+                <span class="handoff-item__flow"><b class="mono">{{ ev.data.from || "未指派" }}</b> → <b class="mono">{{ ev.data.to }}</b></span>
+                <span v-if="ev.data.target_online === false" class="handoff-item__warn">接手人离线</span>
+                <span class="handoff-item__meta"><span class="mono">{{ ev.actor }}</span> · {{ fmtShort(ev.ts) }} · #{{ ev.seq }}</span>
+              </div>
+              <div class="handoff-item__reason">{{ ev.data.reason }}<template v-if="ev.data.note">；{{ ev.data.note }}</template></div>
             </div>
           </div>
         </section>
@@ -420,12 +616,23 @@ function openTask(id: string): void {
         </section>
 
         <section class="block">
-          <h3 class="block__title">评论</h3>
+          <h3 class="block__title">评论 / 裁定</h3>
           <div class="comment-box">
-            <el-input v-model="commentText" type="textarea" :rows="2" placeholder="补充说明、决定或问题（会记入时间线）" />
+            <el-input
+              v-model="commentText"
+              type="textarea"
+              :rows="2"
+              :placeholder="commentKind === 'ruling' ? '裁定（Ruling）：决定了什么、为什么、错了的代价（事件类型 task.ruling）' : '补充说明、决定或问题（会记入时间线）'"
+            />
             <div class="comment-box__foot">
-              <span class="block__hint">以 <span class="mono">{{ store.identity.id }}</span> 身份发布</span>
-              <el-button size="small" type="primary" :loading="busy" @click="submitComment">发布评论</el-button>
+              <span class="comment-kind">
+                <el-radio-group v-model="commentKind" size="small">
+                  <el-radio-button value="comment">评论</el-radio-button>
+                  <el-radio-button value="ruling">裁定</el-radio-button>
+                </el-radio-group>
+                <span class="block__hint">以 <span class="mono">{{ store.identity.id }}</span> 身份发布</span>
+              </span>
+              <el-button size="small" type="primary" :loading="busy" @click="submitComment">{{ commentKind === "ruling" ? "发布裁定" : "发布评论" }}</el-button>
             </div>
           </div>
         </section>
@@ -436,6 +643,54 @@ function openTask(id: string): void {
       <span>加载任务详情…</span>
     </div>
   </el-drawer>
+
+  <!-- A5：控制权转移（Handoff） -->
+  <el-dialog v-model="handoffVisible" title="转交控制权（Handoff）" width="460px" append-to-body :close-on-click-modal="false">
+    <div class="dialog-form">
+      <div class="dialog-field">
+        <label>接手执行体</label>
+        <el-select v-model="handoffTo" filterable placeholder="选择接手人" style="width: 100%">
+          <el-option
+            v-for="a in handoffCandidates"
+            :key="a.id"
+            :value="a.id"
+            :label="`${a.id} · ${a.name}（${a.role_label}${a.online ? ' · 在线' : ' · 离线'}）`"
+          />
+        </el-select>
+      </div>
+      <div class="dialog-field">
+        <label>转交原因（必填）</label>
+        <el-input v-model="handoffReason" placeholder="如：原负责人离线 / 领域更匹配" />
+      </div>
+      <div class="dialog-field">
+        <label>交接说明（可选）</label>
+        <el-input v-model="handoffNote" placeholder="从哪一步继续、注意事项" />
+      </div>
+      <div v-if="localError" class="dialog-error">{{ localError }}</div>
+      <p class="dialog-hint">会写入一条 task.handed_off 事件（from → to、原因、目标是否在线）并在抽屉展示「交接记录」；接手人离线只告警（target_offline）、不阻止转交。</p>
+    </div>
+    <template #footer>
+      <el-button size="small" @click="handoffVisible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="busy" @click="confirmHandoff">确认转交</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- A7：显式回收（Reap） -->
+  <el-dialog v-model="reapVisible" title="显式回收任务（Reap）" width="440px" append-to-body :close-on-click-modal="false">
+    <div class="dialog-form">
+      <div class="dialog-field">
+        <label>回收原因（可选）</label>
+        <el-input v-model="reapReason" placeholder="如：负责人离线超过 TTL，释放占卡" />
+      </div>
+      <el-checkbox v-model="reapForce">负责人仍在线也强制回收（默认仅允许回收离线负责人）</el-checkbox>
+      <div v-if="localError" class="dialog-error">{{ localError }}</div>
+      <p class="dialog-hint">回收会把任务退回「待开始」、清空负责人并记一条 task.reaped 事件（幂等：重复回收不重复记）；验收项与进度保留。风险清单里的 stale_agent / overdue 只做披露，不会自动回收。</p>
+    </div>
+    <template #footer>
+      <el-button size="small" @click="reapVisible = false">取消</el-button>
+      <el-button size="small" type="danger" :loading="busy" @click="confirmReap">确认回收</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -451,6 +706,18 @@ function openTask(id: string): void {
   border-bottom: 1px solid var(--tc-line-soft);
   position: relative;
   flex: none;
+}
+
+/* 顶部状态色细条 */
+.drawer__head::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--st-color, var(--tc-primary));
+  opacity: 0.9;
 }
 
 .drawer__crumb {
@@ -526,6 +793,30 @@ function openTask(id: string): void {
   height: 20px;
   display: inline-flex;
   align-items: center;
+}
+
+.drawer__cat {
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0 7px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex: none;
+}
+
+.drawer__cat--inline {
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.cat-desc {
+  font-size: 11.5px;
+  color: var(--tc-faint);
+  line-height: 1.5;
 }
 
 .drawer__title {
@@ -1007,9 +1298,264 @@ function openTask(id: string): void {
   font-size: 13px;
 }
 
-@media (max-width: 700px) {
+/* 手机（≤ 768px）：全屏抽屉，增大触摸目标 */
+@media (max-width: 768px) {
+  .drawer__head {
+    padding: 15px 16px 12px;
+  }
+
+  .drawer__crumb {
+    padding-right: 40px;
+    font-size: 11.5px;
+  }
+
+  .drawer__close {
+    top: 10px;
+    right: 8px;
+    width: 38px;
+    height: 38px;
+  }
+
+  .drawer__title {
+    font-size: 17px;
+    margin: 8px 0 10px;
+    line-height: 1.45;
+  }
+
+  .drawer__actions {
+    gap: 6px;
+  }
+
+  .drawer__actions .el-button {
+    flex: 1 1 auto;
+  }
+
+  .drawer__spacer {
+    display: none;
+  }
+
+  .drawer__body {
+    padding: 2px 16px 32px;
+  }
+
+  .block {
+    padding: 14px 0 12px;
+  }
+
+  .meta-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+  }
+
+  .sub-item {
+    padding: 9px 0;
+  }
+
+  .sub-item__main {
+    flex-wrap: wrap;
+  }
+
+  .sub-item__ops {
+    width: 100%;
+    justify-content: flex-end;
+    margin-top: 2px;
+  }
+
+  .sub-item__ops .el-button {
+    height: 30px;
+    padding: 2px 10px;
+    font-size: 12.5px;
+  }
+
+  .sub-item__editor {
+    margin: 8px 0 2px;
+    flex-wrap: wrap;
+  }
+
+  .sub-item__editor .el-input {
+    flex: 1 1 100%;
+  }
+
+  .sub-add {
+    margin-top: 10px;
+  }
+
+  .progress-report {
+    flex-wrap: wrap;
+  }
+
+  .progress-report .el-input {
+    flex: 1 1 130px;
+  }
+
+  .dep-link__title {
+    max-width: 150px;
+  }
+
+  .comment-box__foot {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 420px) {
   .meta-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- A3 / A5 / A7 / B3 新增：证据缺失、测试证据、用量、交接记录、弹窗 ---------- */
+.sub-item__evidence--missing {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.sub-item__editor--col {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.sub-item__tests {
+  display: flex;
+  gap: 6px;
+}
+
+.sub-item__editor-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.progress-report--usage {
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.usage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  font-size: 11.5px;
+}
+
+.usage-chip__k {
+  color: var(--tc-faint);
+}
+
+.usage-reaped {
+  font-size: 11.5px;
+}
+
+.handoff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.handoff-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: #f8fafc;
+}
+
+.handoff-item__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.handoff-item__flow b {
+  color: var(--tc-primary);
+}
+
+.handoff-item__warn {
+  font-size: 11px;
+  font-weight: 600;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.handoff-item__meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--tc-faint);
+}
+
+.handoff-item__reason {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.comment-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dialog-field label {
+  font-size: 12px;
+  color: var(--tc-muted);
+}
+
+.dialog-error {
+  font-size: 12px;
+  color: #dc2626;
+}
+
+.dialog-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--tc-faint);
+  line-height: 1.6;
+}
+
+@media (max-width: 768px) {
+  .sub-item__tests {
+    flex-wrap: wrap;
+  }
+
+  .sub-item__tests .el-input {
+    flex: 1 1 100%;
+    width: auto !important;
+  }
+
+  .progress-report--usage .el-input {
+    flex: 1 1 130px;
+    width: auto !important;
   }
 }
 </style>

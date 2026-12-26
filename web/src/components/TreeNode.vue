@@ -5,12 +5,14 @@ import StateTag from "./StateTag.vue";
 import { useTaskStore } from "../stores/task";
 import { actionButtonType, availableActions } from "../lib/rules";
 import { initialOf, relTime } from "../lib/format";
+import { useIsMobile } from "../lib/viewport";
 import type { ActionDef, TaskNode } from "../types";
 
 const props = defineProps<{ data: any }>();
 const emit = defineEmits<{ (e: "select", node: any): void; (e: "action", task: TaskNode, action: ActionDef): void }>();
 
 const store = useTaskStore();
+const isMobile = useIsMobile();
 
 const actions = computed<ActionDef[]>(() => {
   if (props.data?.type !== "task") return [];
@@ -85,10 +87,24 @@ function countChips(counts: Record<string, number>): { key: string; label: strin
   </div>
 
   <!-- 任务 -->
-  <div v-else-if="data.type === 'task'" class="tnode tnode--task" :class="{ 'is-selected': selected }" role="button" tabindex="0" @click="onSelect" @keydown.enter="onSelect">
+  <div
+    v-else-if="data.type === 'task'"
+    class="tnode tnode--task"
+    :class="{ 'is-selected': selected, 'has-actions': actions.length > 0 }"
+    role="button"
+    tabindex="0"
+    @click="onSelect"
+    @keydown.enter="onSelect"
+  >
     <span class="tnode__code">{{ data.id }}</span>
     <StateTag :status="data.status" :label="data.status_label" :color="data.status_color" />
-    <el-tooltip :content="data.title" placement="top" :show-after="450" :disabled="data.title.length < 34">
+    <span
+      v-if="data.category_label"
+      class="cat-tag"
+      :style="{ color: data.category_color, background: `${data.category_color}12`, borderColor: `${data.category_color}33` }"
+      :title="`${data.category_label}：${data.category_desc || ''}`"
+    >{{ data.category_label }}</span>
+    <el-tooltip :content="data.title" placement="top" :show-after="450" :disabled="isMobile || data.title.length < 34">
       <span class="tnode__title" :class="{ 'is-done': data.status === 'done' || data.status === 'cancelled' }">{{ data.title }}</span>
     </el-tooltip>
     <span v-if="data.priority === 'P0' || data.priority === 'P1'" class="prio-tag" :style="{ color: data.priority_color, background: `${data.priority_color}14`, borderColor: `${data.priority_color}33` }">{{ data.priority }}</span>
@@ -335,6 +351,20 @@ function countChips(counts: Record<string, number>): { key: string; label: strin
   white-space: nowrap;
 }
 
+.cat-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
 .tnode__person {
   display: inline-flex;
   align-items: center;
@@ -462,6 +492,180 @@ function countChips(counts: Record<string, number>): { key: string; label: strin
   }
   .tnode__evidence {
     display: none;
+  }
+}
+
+/* 手机（≤ 768px）：任务行改为网格（编号 / 状态 / 标题；负责人 / 验收项 / 进度；操作按钮整行），避免横向溢出 */
+@media (max-width: 768px) {
+  .tnode {
+    gap: 6px;
+  }
+
+  .tnode--mainline {
+    min-height: 44px;
+    padding: 5px 6px 5px 2px;
+    gap: 7px;
+  }
+
+  .tnode--milestone {
+    min-height: 38px;
+    padding: 4px 6px 4px 2px;
+    gap: 7px;
+  }
+
+  .tnode--mainline .tnode__id,
+  .tnode--milestone .tnode__id {
+    display: none;
+  }
+
+  /* 计数胶囊在手机上收进主线卡片 / 指标卡，树行只保留进度 */
+  .tnode--mainline .tnode__chips,
+  .tnode--milestone .tnode__chips {
+    display: none;
+  }
+
+  .tnode--mainline .tnode__progress,
+  .tnode--milestone .tnode__progress {
+    width: 78px;
+  }
+
+  .tnode--mainline .tnode__progress .mini-progress,
+  .tnode--milestone .tnode__progress .mini-progress {
+    max-width: 44px;
+  }
+
+  .tnode__title--lg {
+    flex: 1 1 auto;
+    max-width: none;
+    min-width: 0;
+    font-size: 13.5px;
+  }
+
+  .tnode--milestone .tnode__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13px;
+  }
+
+  .tnode--task {
+    display: grid;
+    grid-template-columns: auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "code state cat title"
+      "person subs subs progress";
+    align-items: center;
+    gap: 7px;
+    min-height: 0;
+    padding: 9px 6px 9px 2px;
+    border-radius: 10px;
+  }
+
+  .tnode--task.has-actions {
+    grid-template-areas:
+      "code state cat title"
+      "person subs subs progress"
+      "actions actions actions actions";
+  }
+
+  .tnode--task > .tnode__code {
+    grid-area: code;
+    min-width: 54px;
+    height: 23px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+
+  .tnode--task > .state-tag {
+    grid-area: state;
+  }
+
+  .tnode--task > .cat-tag {
+    grid-area: cat;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 10px;
+  }
+
+  .tnode--task > .tnode__title {
+    grid-area: title;
+    min-width: 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+
+  .tnode--task > .prio-tag,
+  .tnode--task > .tnode__dep,
+  .tnode--task > .tnode__time {
+    display: none;
+  }
+
+  .tnode--task > .tnode__person {
+    grid-area: person;
+    max-width: 118px;
+  }
+
+  .tnode--task .tnode__person-name {
+    display: inline;
+    font-size: 11.5px;
+  }
+
+  .tnode--task > .tnode__subs {
+    grid-area: subs;
+    justify-self: start;
+  }
+
+  .tnode--task > .tnode__progress {
+    grid-area: progress;
+    justify-self: end;
+    width: 104px;
+  }
+
+  .tnode--task > .tnode__progress .mini-progress {
+    max-width: 60px;
+  }
+
+  .tnode--task > .tnode__actions {
+    display: none;
+  }
+
+  .tnode--task.has-actions > .tnode__actions {
+    grid-area: actions;
+    display: flex;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .tnode--task > .tnode__actions .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
+
+  .tnode--subtask {
+    min-height: 36px;
+    padding: 4px 6px 4px 2px;
+  }
+
+  .tnode__sub-id {
+    width: auto;
+    max-width: 68px;
+    font-size: 10.5px;
+  }
+
+  .tnode__title--sub {
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
   }
 }
 </style>

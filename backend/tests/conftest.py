@@ -54,7 +54,9 @@ def task_payload():
         "reviewer": "W2",
         "priority": "P1",
         "depends_on": [],
-        "write_scope": ["RS/unified_platform/demo/**"],
+        # 默认留空：同一用例里多个任务共用该夹具且在同一里程碑，写范围重叠会被 scope_conflict 门拦下；
+        # 写范围相关用例在 tests/test_next_scope.py 里显式给值。
+        "write_scope": [],
         "refs": ["P-01"],
         "sla_hours": 8,
         "subtasks": [

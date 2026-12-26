@@ -280,13 +280,14 @@ def import_v2(v2_root: str | Path, db_path: str | Path, *, reset: bool = True) -
             desc = str(t.get("spec") or "").strip()
             tags = [x for x in str(t.get("tags") or "").split(",") if x.strip()]
             source = "v2-import"
+            category = D.infer_category(key)
             conn.execute(
-                "INSERT INTO tasks(id, milestone_id, title, description, status, priority, assignee, reviewer, depends_on, write_scope, refs, tags,"
+                "INSERT INTO tasks(id, milestone_id, title, description, status, category, priority, assignee, reviewer, depends_on, write_scope, refs, tags,"
                 " base_commit, sla_hours, due_at, progress, started_at, submitted_at, accepted_at, done_at, last_progress_at, blocked_reason, reject_reason,"
                 " sort_order, version, source, created_at, created_by, updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
-                    key, ms_id, str(t.get("title") or key), desc, status, priority, assignee, _reviewer_for(ms_id),
+                    key, ms_id, str(t.get("title") or key), desc, status, category, priority, assignee, _reviewer_for(ms_id),
                     "[]", "[]", "[]", json.dumps(tags, ensure_ascii=False), "", None, t.get("due") or None,
                     progress, started_at, submitted_at, accepted_at, done_at, last_progress,
                     "", "", 0, 1, source, created, "W1", updated,

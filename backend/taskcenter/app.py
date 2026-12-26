@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,19 +20,22 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, domain as D, service as S
+from . import __version__, domain as D, improvements as I, service as S
 from .broker import EventBroker
 from .config import Settings
 from .db import Database
 from .schemas import (
     AgentRegister,
     CommentBody,
+    HandoffBody,
     HeartbeatBody,
+    ImprovementTaskBody,
     MainlineCreate,
     MainlinePatch,
     MilestoneCreate,
     MilestonePatch,
     ProgressBody,
+    ReapBody,
     SubtaskCreate,
     SubtaskDone,
     SubtaskPatch,
@@ -59,7 +65,7 @@ def _actor(request: Request, body_actor: str | None) -> str | None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = Database(settings.db_path)
-    broker = EventBroker()
+    broker = EventBroker(capacity=settings.sse_capacity)
     # 导入器或上一次进程写入的事件不会经过本进程 publish；
     # 启动时把游标对齐到库内最大 seq，保证 hello 事件与增量轮询口径一致。
     with db.read() as _conn:
@@ -94,6 +100,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # ------------------------------ 双探针（P-84 / A6） ------------------------------
+    started_monotonic = time.monotonic()
+    inflight = 0
+    inflight_peak = 0
+    probe_paths = {"/healthz", "/readyz", "/api/v1/health"}
+
+    @app.middleware("http")
+    async def _inflight_mw(request: Request, call_next: Any) -> Any:
+        nonlocal inflight, inflight_peak
+        if request.url.path in probe_paths:
+            return await call_next(request)
+        inflight += 1
+        if inflight > inflight_peak:
+            inflight_peak = inflight
+        try:
+            return await call_next(request)
+        finally:
+            inflight -= 1
+
+    def _db_writable() -> tuple[bool, str]:
+        """尝试 BEGIN IMMEDIATE 立即回滚：拿不到写锁（有长写事务在途）即判 db_writable=false。"""
+        try:
+            conn = sqlite3.connect(settings.db_path, timeout=max(0.05, float(settings.readyz_db_timeout)))
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.rollback()
+            finally:
+                conn.close()
+            return True, ""
+        except sqlite3.Error as exc:
+            return False, str(exc)
+
+    @app.get("/healthz", summary="存活探针（liveness）：进程可响应即 200，不触碰数据库")
+    async def healthz() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "live": True,
+            "service": "v2-task-center",
+            "version": __version__,
+            "pid": os.getpid(),
+            "uptime_s": round(time.monotonic() - started_monotonic, 1),
+            "time": S.now_iso(),
+        }
+
+    @app.get("/readyz", summary="就绪探针（readiness）：库可写、broker 就绪、在途请求数；未就绪返回 503")
+    async def readyz() -> JSONResponse:
+        db_ok, db_err = _db_writable()
+        broker_ok = broker is not None and broker.capacity > 0
+        core_ok = bool(db_ok and broker_ok)
+        failing: list[str] = []
+        if not db_ok:
+            failing.append("db_writable")
+        if not broker_ok:
+            failing.append("broker")
+        if inflight > settings.readyz_max_inflight:
+            failing.append("inflight_saturated")
+        ready = core_ok and not failing
+        body = {
+            "ready": ready,
+            "coreReady": core_ok,
+            "failing": failing,
+            "checks": {
+                "db_writable": db_ok,
+                "db_error": db_err or None,
+                "broker": broker_ok,
+                "inflight": inflight,
+                "inflight_peak": inflight_peak,
+                "inflight_limit": settings.readyz_max_inflight,
+                "sse_subscribers": broker.subscriber_count,
+                "last_seq": broker.last_seq,
+            },
+            "service": "v2-task-center",
+            "version": __version__,
+            "uptime_s": round(time.monotonic() - started_monotonic, 1),
+            "time": S.now_iso(),
+        }
+        return JSONResponse(body, status_code=200 if ready else 503)
 
     # ------------------------------ 异常处理 ------------------------------
     @app.exception_handler(D.AppError)
@@ -152,6 +236,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "db": settings.db_path,
             "auth_required": bool(settings.token),
             "sse_subscribers": broker.subscriber_count,
+            "sse_capacity": broker.capacity,
+            "sse_overflow_total": broker.overflow_total,
+            "sse_replay_limit": settings.sse_replay_limit,
             "last_seq": broker.last_seq,
         }
 
@@ -164,9 +251,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status: str | None = None,
         assignee: str | None = None,
         mainline: str | None = None,
+        category: str | None = None,
         q: str | None = None,
     ) -> dict[str, Any]:
-        return S.get_tree(db, status=status, assignee=assignee, mainline_id=mainline, q=q)
+        return S.get_tree(db, status=status, assignee=assignee, mainline_id=mainline, q=q, category=category)
 
     @router.get("/summary", summary="总览：状态计数、完成率、执行体在线数、风险项")
     async def summary() -> dict[str, Any]:
@@ -180,49 +268,98 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return S.list_events(db, after_seq=after_seq, limit=limit, task_id=task_id)
 
-    @router.get("/stream", summary="SSE 实时事件流（text/event-stream）")
-    async def stream(request: Request) -> StreamingResponse:
+    @router.get("/stream", summary="SSE 实时事件流（text/event-stream；支持 Last-Event-ID 续传）")
+    async def stream(request: Request, last_event_id: str | None = Query(default=None)) -> StreamingResponse:
+        # 续传游标：优先标准请求头 Last-Event-ID（浏览器 EventSource 自动重连会带），其次查询参数
+        raw_resume = (request.headers.get("last-event-id") or last_event_id or "").strip()
+        resume_from = int(raw_resume) if raw_resume.isdigit() else None
+
         async def gen():
-            q = broker.subscribe()
+            # 先订阅再回放：订阅之后的发布进队列，回放读取库内历史，二者按 seq 去重合并
+            sub = broker.subscribe()
             try:
                 yield "retry: 3000\n\n"
-                yield f"event: hello\ndata: {json.dumps({'seq': broker.last_seq, 'ts': S.now_iso()}, ensure_ascii=False)}\n\n"
+                high_water = 0
+                if resume_from is not None:
+                    replay = S.replay_events(db, resume_from, settings.sse_replay_limit)
+                    replayed = 0
+                    if replay["truncated"]:
+                        # 积压超出回放上限：不做回放，直接告知溢出，由客户端全量刷新
+                        payload = {"seq": broker.last_seq, "since": resume_from, "limit": replay["limit"], "reason": "replay_truncated"}
+                        yield EventBroker.encode_control("overflow", payload)
+                    else:
+                        for ev in replay["events"]:
+                            yield EventBroker.encode_event(ev)
+                            high_water = max(high_water, int(ev["seq"]))
+                            replayed += 1
+                    yield EventBroker.encode_control("hello", {"seq": max(high_water, broker.last_seq), "replayed": replayed, "ts": S.now_iso()})
+                else:
+                    yield EventBroker.encode_control("hello", {"seq": broker.last_seq, "replayed": 0, "ts": S.now_iso()})
                 while True:
                     if await request.is_disconnected():
                         break
                     try:
-                        item = await asyncio.wait_for(q.get(), timeout=15.0)
+                        item = await asyncio.wait_for(sub.queue.get(), timeout=15.0)
                     except asyncio.TimeoutError:
                         yield ": ping\n\n"
                         continue
-                    if "seq" in item:
-                        yield f"id: {item['seq']}\nevent: task_event\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
-                    else:
-                        kind = item.get("type", "message")
-                        yield f"event: {kind}\ndata: {json.dumps(item.get('data', {}), ensure_ascii=False)}\n\n"
+                    seq = item.get("seq")
+                    if seq is not None and seq <= high_water:
+                        continue  # 回放期间已发送过，去重
+                    yield item["frame"]
+                    if isinstance(seq, int) and seq > high_water:
+                        high_water = seq
+                    if item.get("kind") == "overflow":
+                        break  # 队列溢出：已下发 overflow 事件，显式断开该订阅者
             except asyncio.CancelledError:
                 raise
             finally:
-                broker.unsubscribe(q)
+                broker.unsubscribe(sub)
 
         return StreamingResponse(
             gen(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+                "Connection": "keep-alive",
+            },
         )
 
     # ------------------------------ 任务 ------------------------------
+    @router.get("/next", summary="下一任务：确定性选择（优先级 → 依赖数 → 编号）与并行资格")
+    async def next_task(agent: str | None = None) -> dict[str, Any]:
+        return S.get_next_task(db, agent_id=agent)
+
+    # ------------------------------ AI 知识改进点 ------------------------------
+    @router.get("/improvements", summary="AI 知识改进点：来自 meta/patterns 模式卡的可借鉴做法、采纳状态与关联任务")
+    async def improvements_list(status: str | None = None, group: str | None = None, q: str | None = None) -> dict[str, Any]:
+        return I.get_improvements(db, status=status, group=group, q=q)
+
+    @router.get("/improvements/{improvement_id}", summary="单个改进点（含模式卡元信息与关联任务）")
+    async def improvement_detail(improvement_id: str) -> dict[str, Any]:
+        return I.get_improvement(db, improvement_id)
+
+    @router.post("/improvements/{improvement_id}/task", summary="把改进点转为任务中心任务（幂等：已关联则返回既有任务）")
+    async def improvement_to_task(improvement_id: str, request: Request, body: ImprovementTaskBody | None = None) -> Any:
+        payload = body.model_dump(exclude_unset=True) if body else {}
+        actor = _actor(request, payload.pop("actor", None))
+        result = I.create_task_for_improvement(db, broker, actor, improvement_id, **payload)
+        return JSONResponse(result, status_code=201 if result["created"] else 200)
+
     @router.get("/tasks", summary="任务平铺列表（支持筛选与分页）")
     async def list_tasks(
         status: str | None = None,
         assignee: str | None = None,
         mainline: str | None = None,
         milestone: str | None = None,
+        category: str | None = None,
         q: str | None = None,
         limit: int = Query(default=200, ge=1, le=1000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        return S.list_tasks(db, status=status, assignee=assignee, mainline_id=mainline, milestone_id=milestone, q=q, limit=limit, offset=offset)
+        return S.list_tasks(db, status=status, assignee=assignee, mainline_id=mainline, milestone_id=milestone, q=q, category=category, limit=limit, offset=offset)
 
     @router.post("/tasks", status_code=201, summary="新建任务（可同时给出验收项）")
     async def create_task(request: Request, body: TaskCreate) -> dict[str, Any]:
@@ -241,21 +378,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actor = _actor(request, patch.pop("actor", None))
         return S.update_task(db, broker, actor, task_id, patch)
 
-    @router.post("/tasks/{task_id}/transition", summary="状态流转（唯一改状态的入口）")
+    @router.post("/tasks/{task_id}/transition", summary="状态流转（唯一改状态的入口；支持 expected_version 乐观锁与 idempotency_key 幂等键）")
     async def transition(task_id: str, request: Request, body: TransitionBody) -> dict[str, Any]:
         return S.transition_task(
-            db, broker, task_id, to=body.to, actor_id=_actor(request, body.actor), note=body.note, reason=body.reason, ref=body.ref
+            db, broker, task_id, to=body.to, actor_id=_actor(request, body.actor), note=body.note, reason=body.reason, ref=body.ref,
+            expected_version=body.expected_version, idempotency_key=body.idempotency_key,
         )
 
-    @router.post("/tasks/{task_id}/progress", summary="上报进度（执行体）")
+    @router.post("/tasks/{task_id}/progress", summary="上报进度（执行体；可附带 usage 用量）")
     async def progress(task_id: str, request: Request, body: ProgressBody) -> dict[str, Any]:
         return S.progress_task(
-            db, broker, task_id, actor_id=_actor(request, body.actor), percent=body.percent, message=body.message
+            db, broker, task_id, actor_id=_actor(request, body.actor), percent=body.percent, message=body.message, usage=body.usage
         )
 
-    @router.post("/tasks/{task_id}/comment", summary="追加评论")
+    @router.post("/tasks/{task_id}/comment", summary="追加评论（kind=comment 普通评论 / kind=ruling 裁定）")
     async def comment(task_id: str, request: Request, body: CommentBody) -> dict[str, Any]:
-        return S.comment_task(db, broker, task_id, actor_id=_actor(request, body.actor), message=body.message)
+        return S.comment_task(db, broker, task_id, actor_id=_actor(request, body.actor), message=body.message, kind=body.kind)
+
+    @router.post("/tasks/{task_id}/handoff", summary="控制权转移（记录 task.handed_off：from→to / 原因 / 目标可达性；目标离线只告警不阻止）")
+    async def handoff(task_id: str, request: Request, body: HandoffBody) -> dict[str, Any]:
+        return S.handoff_task(
+            db, broker, task_id, actor_id=_actor(request, body.actor), to=body.to, reason=body.reason, note=body.note, settings=settings
+        )
+
+    @router.post("/tasks/{task_id}/reap", summary="显式回收任务（Owner）：释放离线负责人的占卡，幂等且留痕")
+    async def reap(task_id: str, request: Request, body: ReapBody | None = None) -> dict[str, Any]:
+        payload = body.model_dump() if body else {}
+        return S.reap_task(
+            db, broker, task_id, actor_id=_actor(request, payload.get("actor")), reason=payload.get("reason") or "",
+            force=bool(payload.get("force")), settings=settings,
+        )
 
     @router.get("/tasks/{task_id}/events", summary="任务事件时间线")
     async def task_events(task_id: str, limit: int = Query(default=200, ge=1, le=500)) -> dict[str, Any]:
@@ -277,9 +429,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actor = _actor(request, None)
         return S.delete_subtask(db, broker, subtask_id, actor_id=actor)
 
-    @router.post("/subtasks/{subtask_id}/complete", summary="完成验收项（可附证据 file:line / 测试 id）")
+    @router.post("/subtasks/{subtask_id}/complete", summary="完成验收项（证据 evidence 必填项于 submit 时校验；可附 tests:{cmd,exit_code}，非 0 退出码拒绝记账）")
     async def complete_subtask(subtask_id: str, request: Request, body: SubtaskDone) -> dict[str, Any]:
-        return S.set_subtask_done(db, broker, subtask_id, actor_id=_actor(request, body.actor), done=True, evidence=body.evidence, note=body.note)
+        return S.set_subtask_done(db, broker, subtask_id, actor_id=_actor(request, body.actor), done=True, evidence=body.evidence, note=body.note, tests=body.tests)
 
     @router.post("/subtasks/{subtask_id}/reopen", summary="重开验收项")
     async def reopen_subtask(subtask_id: str, request: Request, body: SubtaskReopen) -> dict[str, Any]:

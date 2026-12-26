@@ -169,4 +169,11 @@ async function submit(): Promise<void> {
   width: 96px;
   margin-left: 4px;
 }
+
+@media (max-width: 560px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
 </style>

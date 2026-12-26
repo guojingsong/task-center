@@ -169,8 +169,9 @@ def test_subtasks_managed_progress_and_evidence(client, task):
     assert r.status_code == 200
     assert len(r.json()["subtasks"]) == 2
     # 提交后不允许增删验收项
+    # 提交前每项已完成的验收项都必须带证据（A3 / P-77 证据门）
     for s in client.get(f"/api/v1/tasks/{tid}").json()["subtasks"]:
-        assert client.post(f"/api/v1/subtasks/{s['id']}/complete", json={}, headers=M1).status_code == 200
+        assert client.post(f"/api/v1/subtasks/{s['id']}/complete", json={"evidence": f"{s['id']}: demo"}, headers=M1).status_code == 200
     assert client.post(f"/api/v1/tasks/{tid}/transition", json={"to": "review"}, headers=M1).status_code == 200
     r = client.post(f"/api/v1/tasks/{tid}/subtasks", json={"title": "太晚了"}, headers=M1)
     assert r.status_code == 409

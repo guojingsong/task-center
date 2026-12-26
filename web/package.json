@@ -11,6 +11,8 @@
     "preview": "vite preview --port 5174"
   },
   "dependencies": {
+    "@antv/g2": "^5.4.9",
+    "@antv/g6": "^5.1.1",
     "@element-plus/icons-vue": "^2.3.1",
     "element-plus": "^2.9.0",
     "pinia": "^3.0.1",

@@ -489,7 +489,7 @@ onMounted(() => {
 
 .events-panel {
   position: sticky;
-  top: 74px;
+  top: 72px;
 }
 
 .live-flag {
@@ -628,9 +628,56 @@ onMounted(() => {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
+  .head-stats {
+    gap: 6px;
+  }
+
+  .panel {
+    padding: 13px 12px;
+  }
+
+  .panel__head {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .agent {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 12px 2px;
+  }
+
+  .agent__main {
+    flex: 1 1 calc(100% - 46px);
+  }
+
   .agent__side {
-    width: 124px;
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding-left: 44px;
+  }
+
+  .task-link {
+    max-width: 180px;
+    text-align: left;
+  }
+
+  .agent__note {
+    font-size: 12px;
+  }
+
+  .connect-step {
+    padding: 10px;
+  }
+
+  .feed {
+    max-height: none;
+    overflow: visible;
   }
 }
 </style>

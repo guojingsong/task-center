@@ -10,3 +10,7 @@ data/server.log
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# 截图脚本与部署临时物（不入库）
+/_shots/
+/_deploy/

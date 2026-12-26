@@ -136,6 +136,7 @@ async function submit(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
   padding: 10px 12px;
   background: #f8fafc;
   border: 1px solid var(--tc-line-soft);

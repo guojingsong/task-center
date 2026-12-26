@@ -60,6 +60,7 @@ class TaskCreate(_Body):
     assignee: str | None = None
     reviewer: str | None = None
     priority: Any = "P2"
+    category: str = "meta"
     depends_on: list[str] = Field(default_factory=list)
     write_scope: list[str] = Field(default_factory=list)
     refs: list[str] = Field(default_factory=list)
@@ -67,6 +68,7 @@ class TaskCreate(_Body):
     base_commit: str = ""
     sla_hours: float | None = None
     due_at: str | None = None
+    usage: dict[str, Any] | None = None
     subtasks: list[SubtaskIn] = Field(default_factory=list)
     sort_order: int = 0
     actor: str | None = None
@@ -78,6 +80,7 @@ class TaskPatch(_Body):
     assignee: str | None = None
     reviewer: str | None = None
     priority: Any = None
+    category: str | None = None
     depends_on: list[str] | None = None
     write_scope: list[str] | None = None
     refs: list[str] | None = None
@@ -85,6 +88,7 @@ class TaskPatch(_Body):
     base_commit: str | None = None
     sla_hours: float | None = None
     due_at: str | None = None
+    usage: dict[str, Any] | None = None
     milestone_id: str | None = None
     sort_order: int | None = None
     actor: str | None = None
@@ -95,17 +99,38 @@ class TransitionBody(_Body):
     note: str = ""
     reason: str = ""
     ref: str | None = None
+    expected_version: int | None = None
+    idempotency_key: str | None = None
+    actor: str | None = None
+
+
+class HandoffBody(_Body):
+    """控制权转移（P-60 / A5）：to 必填，reason 必填，note 可选。"""
+
+    to: str
+    reason: str
+    note: str = ""
+    actor: str | None = None
+
+
+class ReapBody(_Body):
+    """显式回收（P-04 / A7）：释放离线负责人的占卡，默认不允许回收仍在线负责人的任务。"""
+
+    reason: str = ""
+    force: bool = False
     actor: str | None = None
 
 
 class ProgressBody(_Body):
     percent: int | None = Field(default=None, ge=0, le=100)
     message: str = ""
+    usage: dict[str, Any] | None = None
     actor: str | None = None
 
 
 class CommentBody(_Body):
     message: str
+    kind: str = "comment"
     actor: str | None = None
 
 
@@ -124,11 +149,22 @@ class SubtaskPatch(_Body):
 class SubtaskDone(_Body):
     evidence: str = ""
     note: str = ""
+    tests: dict[str, Any] | None = None
     actor: str | None = None
 
 
 class SubtaskReopen(_Body):
     note: str = ""
+    actor: str | None = None
+
+
+class ImprovementTaskBody(_Body):
+    """把改进点转为任务时的可选覆盖（默认落在 MS-IMPROVE 里程碑、P1/P2）。"""
+
+    milestone_id: str | None = None
+    assignee: str | None = None
+    reviewer: str | None = None
+    priority: Any = None
     actor: str | None = None
 
 

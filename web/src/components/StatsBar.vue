@@ -103,46 +103,70 @@ const cards = computed<Card[]>(() => {
 }
 
 .stat {
+  --tone: #3451b2;
+  --tone-soft: #eef2ff;
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 11px;
-  padding: 13px 14px 12px;
-  min-height: 86px;
+  padding: 14px 14px 12px;
+  min-height: 88px;
+  overflow: hidden;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+/* 顶部语义色细线 */
+.stat::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--tone), rgba(255, 255, 255, 0) 78%);
+  opacity: 0.7;
+}
+
+.stat:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.05), 0 16px 32px -20px rgba(15, 23, 42, 0.34);
+}
+
+.stat--indigo {
+  --tone: #3451b2;
+  --tone-soft: #eef2ff;
+}
+.stat--blue {
+  --tone: #2563eb;
+  --tone-soft: #e8f0fe;
+}
+.stat--amber {
+  --tone: #d97706;
+  --tone-soft: #fff4e5;
+}
+.stat--red {
+  --tone: #dc2626;
+  --tone-soft: #feeceb;
+}
+.stat--green {
+  --tone: #16a34a;
+  --tone-soft: #e9f9ef;
+}
+.stat--violet {
+  --tone: #7c3aed;
+  --tone-soft: #f1ebff;
 }
 
 .stat__icon {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
   flex: none;
   margin-top: 2px;
-}
-
-.stat--indigo .stat__icon {
-  background: #eef2ff;
-  color: #3451b2;
-}
-.stat--blue .stat__icon {
-  background: #e8f0fe;
-  color: #2563eb;
-}
-.stat--amber .stat__icon {
-  background: #fff4e5;
-  color: #d97706;
-}
-.stat--red .stat__icon {
-  background: #feeceb;
-  color: #dc2626;
-}
-.stat--green .stat__icon {
-  background: #e9f9ef;
-  color: #16a34a;
-}
-.stat--violet .stat__icon {
-  background: #f1ebff;
-  color: #7c3aed;
+  background: var(--tone-soft);
+  color: var(--tone);
 }
 
 .stat__body {
@@ -164,15 +188,20 @@ const cards = computed<Card[]>(() => {
   line-height: 1.25;
   letter-spacing: -0.01em;
   margin-top: 1px;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat__sub {
   font-size: 11.5px;
   color: var(--tc-faint);
-  white-space: nowrap;
+  line-height: 1.4;
+  margin-top: 3px;
+  /* 最多两行，完整内容走 title */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 2px;
+  white-space: normal;
 }
 
 @media (max-width: 1400px) {
@@ -181,9 +210,53 @@ const cards = computed<Card[]>(() => {
   }
 }
 
-@media (max-width: 760px) {
+/* 手机：横向滑动卡片，一行 6 张，节省垂直空间 */
+@media (max-width: 768px) {
   .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    margin: 0 -12px 12px;
+    padding: 2px 12px 6px;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .stats::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stat {
+    flex: 0 0 158px;
+    min-height: 0;
+    padding: 11px 12px 10px;
+    gap: 9px;
+    scroll-snap-align: start;
+    transform: none;
+  }
+
+  .stat:hover {
+    transform: none;
+  }
+
+  .stat__icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    margin-top: 1px;
+  }
+
+  .stat__label {
+    font-size: 11.5px;
+  }
+
+  .stat__value {
+    font-size: 21px;
+  }
+
+  .stat__sub {
+    margin-top: 3px;
   }
 }
 </style>

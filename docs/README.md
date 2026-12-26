@@ -11,12 +11,12 @@
 | 需求 | 实现 |
 |---|---|
 | 任务要有主线 | 四级树：**主线（mainline）→ 里程碑（milestone）→ 任务（task）→ 验收项（subtask/AC）**；提供 `ML-*` / `MS-*` / `T-*` 自动编号与依赖关系（`depends_on`，带防环校验） |
-| 要有分级 | 两级维度：层级（主线/里程碑/任务/验收项）+ 优先级 **P0~P3**（附 SLA 小时数、截止时间） |
+| 要有分级 | 三级维度：层级（主线/里程碑/任务/验收项）+ **类别**（元工具 / 作业项目 / 仓内工具，与状态、优先级正交）+ 优先级 **P0~P3**（附 SLA 小时数、截止时间） |
 | 有状态管理 | 8 个状态 `todo / started / blocked / review / accepted / rejected / done / cancelled`；**唯一写入口** `POST /tasks/{id}/transition`，10 条显式迁移（动词 start/resume/rework/reopen/block/submit/accept/reject/merge/cancel），带角色约束、必填原因、验收项全完成门禁、终态不可流转；全部变化写入 append-only 事件流水（`seq` 全局自增） |
 | 执行 AI 实时更新 | REST `POST /tasks/{id}/transition|progress|comment`、验收项 `POST /subtasks/{id}/complete`、心跳 `POST /agents/{id}/heartbeat`；看板侧 **SSE** `/api/v1/stream`（断线自动重连、6s 轮询兜底）；执行体侧 `taskctl` 命令行（标准库 urllib，零依赖） |
 | 提供操作接口 | REST `/api/v1/*`（27 个端点）+ Swagger `/api/docs` + `taskctl` 命令行 + 前端「接口指南」页（可复制 curl/示例） |
 | 树形结构显示 | Vue 3 + **Element Plus `el-tree`**（`node-key=uid` 虚拟滚动关闭，容器级展开/折叠，搜索与状态/执行体筛选前端实时重算统计） |
-| Vue 选组件库 | **Element Plus 2.x**（见 §3 选型理由） |
+| Vue 选组件库 | **Element Plus 2.x**（见 §3 选型理由）；项目图表库 **AntV G2 5 + G6 5**（见 §3、§8） |
 | 作为 V2 的一个项目 | 独立目录 `projects/task-center/`，独立 SQLite（`data/taskcenter.db`），独立端口 8900；不依赖且不修改 V2 运行时 |
 
 ## 2. 目录结构
@@ -35,16 +35,19 @@ projects/task-center/
 │  │  ├─ schemas.py   Pydantic v2 请求体
 │  │  ├─ app.py       FastAPI 路由、鉴权、SSE、静态托管、Swagger
 │  │  └─ cli.py       taskctl 命令行客户端
-│  └─ tests/          pytest（27 项：状态机 / API / 实时 / 导入器）
-├─ web/               Vue 3 + TS + Vite + Pinia + Element Plus
-│  ├─ src/views       TreeView / AgentsView / ApiGuideView
+│  └─ tests/          pytest（39 项：状态机 / API / 实时 / 导入器 / 任务三类）
+├─ web/               Vue 3 + TS + Vite + Pinia + Element Plus + AntV G2/G6
+│  ├─ src/views       TreeView / OverviewView / AgentsView / ApiGuideView
 │  ├─ src/components  StatsBar / MainlineSidebar / TreeNode / TaskDrawer /
-│  │                  ActionDialog / EntityDialog / TaskFormDialog / StateTag
+│  │                  ActionDialog / EntityDialog / TaskFormDialog / StateTag /
+│  │                  GanttTimeline（自绘时间条）
+│  ├─ src/components/charts  StatusByCategoryChart / WorkloadChart（G2）、DependencyGraph（G6 按需加载）
 │  ├─ src/stores/task.ts  状态、筛选、SSE/轮询、动作调用
+│  ├─ src/lib/viewport.ts useIsMobile/useMediaQuery（768px 手机断点，供抽屉尺寸、树缩进等）
 │  └─ dist/           已构建的静态产物（由后端托管，单端口访问）
 ├─ scripts/start.py   启动脚本（后端 + 已构建前端，默认 127.0.0.1:8900）
 ├─ data/              taskcenter.db（SQLite，运行时生成，不入库）
-└─ docs/              README、验收清单与接入方案
+└─ docs/              README、验收清单与接入方案、部署记录、screenshots/（桌面/手机截图）
 ```
 
 ## 3. 技术栈与组件库选型
@@ -55,6 +58,7 @@ projects/task-center/
 | 实时 | SSE（`text/event-stream`）+ `EventSource` + 6s 轮询兜底 | 单向服务端推送足够看板场景；比 WebSocket 简单，穿透反向代理容易，断线重连带 `retry`/`Last-Event-ID` 语义 |
 | 前端 | Vue 3.5 + TypeScript 5.7 + Vite 6 + Pinia 3 + vue-router 4 | 与 V2 `RS/unified_platform/web` 控制台同栈，团队无须第二套心智模型 |
 | 组件库 | **Element Plus 2.14**（`@element-plus/icons-vue`、中文 locale、SCSS 主题变量定制主色 `#3451b2`） | ① 任务中心核心是树，`el-tree` 成熟支持懒展开、勾选、过滤、节点插槽，能直接承载“主线-里程碑-任务-验收项”四级异构节点自定义行；② 表格（`el-table`）、抽屉（`el-drawer`）、表单校验、对话框、时间线、消息提示等交付态组件齐全，可少写大量基础件；③ Vue 3 生态使用面最广、文档与中文资料最全，后续 V2 其他页面复用成本低；④ 支持按需/主题定制，不牺牲视觉一致性。备选 Naive UI 更轻但生态与团队熟悉度不及 Element Plus；Ant Design Vue 体量更大且无障碍细节一般，故未选 |
+| 图表库 | **AntV G2 5.4.9**（统计图：堆叠条形/柱状）+ **AntV G6 5.1.1**（关系图：dagre 有向图） | ① 同为 AntV 体系、TypeScript 原生、与 Vue 3 无强绑定；② G2 的图形语法 + stackY/transpose 足以覆盖状态分布、执行体负载等项目管理统计图，体积按路由懒加载；③ G6 内置 `antv-dagre` 层次布局，适合任务依赖 DAG，本期按需动态加载（仅存在 `depends_on` 时加载代码块）；④ 甘特图未用 G2：G2 5 的 `interval` 只支持 band 轴、不支持时间区间，改用自绘 HTML 时间条（见 §8.3）。备选 ECharts 生态更大但图表类型固化、与 AntV 体系割裂 |
 
 ### 状态机（10 条迁移）
 
@@ -133,7 +137,7 @@ corepack pnpm build && corepack pnpm typecheck
 
 ```bash
 cd projects/task-center/backend
-python -m pytest -q --basetemp="../data/_pytest_tmp"   # 27 passed
+python -m pytest -q --basetemp="../data/_pytest_tmp"   # 39 passed
 ```
 
 ## 5. 数据与导入
@@ -150,3 +154,152 @@ python -m pytest -q --basetemp="../data/_pytest_tmp"   # 27 passed
 - **子路径部署**：前端用 hash 路由 + 相对资源 + `appRoot()/apiRoot()` 自适应；根路径直连、Vite 5174 代理、网关 `/p/taskcenter/` 三种访问方式共用同一构建产物。经网关时的令牌头请用 `X-TC-Token`（`Authorization` 被网关占用为 Basic）。
 - 导入器对历史 `evidence.json` 的验收项采用“缺省完成”的宽容推定，进度可能高于实际，需在接入前由 W2 复核一次。
 - 任务中心与 V2 现有 hub 任务库当前**并行运行**：V2 hub 仍回写 `_runtime/plan/tasks_export.json`，任务中心尚未开启反向导出覆盖，避免双写冲突；切换为唯一事实源的步骤见 `docs/03-W3部署与网关接入记录.md` §6。
+
+## 7. 界面与移动端适配（2026-12-26 更新）
+
+> 截图见 `docs/screenshots/`（`desktop-tree.png`、`desktop-drawer.png`、`mobile-tree.png`、`mobile-tree-filters.png`、`mobile-drawer.png`、`mobile-agents.png`、`mobile-guide.png`）。
+
+### 7.1 视觉升级
+
+- 设计变量集中在 `web/src/styles/app.css`：靛蓝主色 `#3451b2` + 紫色点缀 `#8b5cf6` 的纵向渐变（品牌标、树标题竖条、指标卡顶部细线）；页面底色改为顶部两处低饱和径向光晕；卡片圆角 14px、双层低对比阴影；顶栏改为半透明白 + 磨砂（`backdrop-filter`）；导航与身份控件统一为胶囊圆角。
+- 指标卡 `StatsBar`：用语义色变量 `--tone / --tone-soft` 驱动图标底色与顶部细线；副文案最多两行（完整内容走 `title`）；桌面 hover 轻微上浮。
+- 任务抽屉 `TaskDrawer`：头部顶部新增**状态色细条**（`--st-color`），一眼识别当前状态；桌面保持 660px。
+- 可访问性：侧栏主线/风险按钮补充 `:focus-visible` 焦点环；按钮按压有 1px 位移反馈。
+
+### 7.2 断点与移动端布局（`≤ 768px`，与 `web/src/lib/viewport.ts` 的 `useIsMobile()` 一致）
+
+| 区域 | 桌面 / 平板 | 手机（≤768px） |
+|---|---|---|
+| 顶栏 | 品牌 + 横向导航 + 实时胶囊（完整文案）+ 身份选择（编号 · 名称）+ 令牌按钮 | 品牌 + 实时胶囊（呼吸点 +“实时/轮询/离线”）+ 身份选择（仅编号，宽 108px）+ 令牌按钮；隐藏横向导航 |
+| 导航 | 顶栏 `RouterLink` | **底部固定标签栏**（任务树 / 执行体 / 接口指南，48px 触摸高度，适配 `env(safe-area-inset-bottom)`）；回到任务树时自动展开主线/里程碑 |
+| 总览指标 | 6 列网格（≤1400px 3 列） | 横向滑动卡片（`scroll-snap`，158px/张），隐藏滚动条，一行展示 |
+| 侧栏主线 | 284px 纵向列表 | 横向滑动卡片（154px/张，含进度条），隐藏计数胶囊 |
+| 侧栏风险 | 最多 270px 滚动列表 | 默认只显示前 2 条 +「查看全部 N 项」展开/收起 |
+| 树工具栏 | 标题行 + 筛选行 + 视图操作 | 新建按钮三等分整行；搜索框 +「筛选」折叠开关（角标显示生效的非关键字筛选数），状态/执行体/隐藏已完成/清除收进折叠区；展开/折叠/刷新三等分 |
+| 树节点 | 单行紧凑行 | `el-tree :indent="10"`；任务行改为三列网格——第一行「编号 / 状态 / 标题（最多两行）」，第二行「头像+负责人 / 验收项计数 / 进度条+百分比」，有可执行动作时第三行整行等宽按钮（32px 高）；主线/里程碑行隐藏编号与计数胶囊；验收项行隐藏证据摘要、标题两行截断；小屏禁用 tooltip |
+| 任务抽屉 | 660px 右侧抽屉 | `size="100%"` 全屏抽屉；头部、按钮、验收项操作按钮加高到 30–38px；验收项操作换行到整行；meta 网格 2 列（≤420px 单列） |
+| 弹窗 | 480px / 680px 居中 | 最大宽度 `100vw - 20px`，顶部 4vh；新建主线/里程碑与新建任务的 2/3 列栅格在 ≤560px 折为单列 |
+| 执行体页 | 两列栅格 + 粘性事件流 | 单列；执行体条目「头像 + 主信息」一行、状态区折到下一行并左对齐；事件流取消内部滚动（随页面滚动） |
+| 接口指南 | 4 列信息卡 + 左右两栏 | 信息卡单列；代码块字号 11px 并保持块内横向滚动；状态机换行；接口表隐藏描述/权限列，仅保留方法 + 路径 |
+
+### 7.3 移动端输入与安全区
+
+- `index.html`：`viewport-fit=cover`、`theme-color`、`apple-mobile-web-app-*`、`format-detection=telephone=no`。
+- 手机端所有输入框/文本域/选择器字号 ≥16px，避免 iOS 聚焦自动放大；`html` 设 `text-size-adjust: 100%`；`body` 关闭点击高亮并隐藏横向溢出。
+- 底部标签栏占位：`.app-main` 手机端 `padding-bottom: calc(82px + env(safe-area-inset-bottom))`。
+
+### 7.4 验证记录（2026-12-26 15:30 前后）
+
+- `vue-tsc --noEmit` 通过；`vite build` 成功；`pytest` 39 项通过（含 §8 的类别用例）。（本节为 15:30 视觉/移动端改版时的记录，当时后端未改动。）
+- 用 Chromium 无头 + CDP 在 **1440×1000 / 820×1180 / 390×844（DPR 2）/ 360×780** 四档实测：任务树、任务抽屉、执行体页、接口指南均无横向溢出（390/360 宽度下 `scrollWidth == clientWidth`）；360px 顶栏右侧控件右缘 348px，不挤压品牌。
+- 经公网网关 `http://49.233.165.182:8000/p/taskcenter/` 以 390×844 复测：任务树 14 项正常渲染、SSE 显示「实时」、身份 W1、抽屉可打开。
+- 修复顺带发现的既有问题：从「执行体 / 接口指南」切回「任务树」时树默认全部折叠（`displayTree` 监听缺 `immediate`，切回时数据已在 store 中不再触发初始化），已在 `TreeView.vue` 修复。
+
+### 7.5 回滚
+
+W3 上保留上一版前端产物于 `C:/rhgc/task-center/web/dist_prev/`；回滚只需将 `dist_prev` 改名回 `dist`（静态文件热生效，无需重启服务）。仓库内 `web/dist/` 按 RS 约定入库，可用 git 对比/回退。
+
+## 8. 任务三类与概览页图表（2026-12-26 18:xx 更新，数据库 schema v2）
+
+### 8.1 三类定义
+
+任务在 **状态**（推进到哪一步）、**优先级**（多急）之外，新增第三个与两者正交的分类维度 `category`：
+
+| 值 | 名称 | 颜色 | 定义 | 当前数据 |
+|---|---|---|---|---|
+| `meta` | 元工具 | `#3451b2` | V2 本体：元项目、管理台、四域框架、模式库、核验/复核/治理 | 7 条（M4-01、M5-01、M6-01、W2-REV-M1/2/3-01、W3-ACCEPT-01） |
+| `project` | 作业项目 | `#0f766e` | **被 V2 管理的作业项目**：`rhgc-projects` 下 product / demo 项目（代码不在 V2 仓） | 0 条（待录入） |
+| `tool` | 仓内工具 | `#b45309` | V2 自用、但代码在 V2 仓内的工具：RS / CD / KB / 任务中心 / 网关 / 看护 | 7 条（M1-03、M1-04、M2-03、M2-04、M3-03、M3-04、V2-TASK-HUB） |
+
+- 默认值 `meta`；`domain.py` 持有 `CATEGORY_META`（label / color / desc）与 `CATEGORY_ORDER = ["meta","project","tool"]`。
+- 历史任务回填规则 `infer_category(task_id)`：`M1-/M2-/M3-` 与 `V2-TASK-HUB` → `tool`；`M4-/M5-/M6-/W2-/W3-` 及其余 → `meta`。
+- 类别由主控 / Owner 通过 `PATCH /api/v1/tasks/{id} {"category":"project"}` 或 `taskctl category T-xxx project` 调整，变更写入 `task.updated` 事件（`fields:["category"]`）。
+
+### 8.2 数据与接口变更（向后兼容）
+
+- **数据库**：`SCHEMA_VERSION = 2`。`Database._migrate()` 启动时检查 `PRAGMA table_info(tasks)`，缺 `category` 时 `ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'meta'`，按 `infer_category` 回填历史任务并创建 `idx_tasks_category`（旧 v1 库直接启动即自动迁移，幂等；有专门用例覆盖 v1→v2）。
+- **API**：
+  - `POST /api/v1/tasks` 请求体新增可选 `category`（默认 `meta`）；`PATCH /api/v1/tasks/{id}` 可改 `category`；非法值返回 **422 `invalid_category`**。
+  - 任务对象（树节点 / 详情 / 列表）新增展示字段：`category / category_label / category_color / category_desc`。
+  - `GET /api/v1/tree?category=tool|project|meta|all`、`GET /api/v1/tasks?category=` 支持按类别筛选（`q` 关键字同时匹配 `category_label`；类别标签参与关键字搜索）。
+  - `GET /api/v1/meta` 新增 `categories: [{value,label,color,desc}]`。
+  - `GET /api/v1/summary` 新增 `by_category: [{category,label,color,total,by_status{8 状态计数}}]`（固定按 `meta/project/tool` 顺序返回三类，无任务时计数为 0）。
+- **导入器** `importer.py` 导入时写入 `category = infer_category(key)`。
+- **CLI**：`taskctl tree --category`、`taskctl tasks --category`、新增 `taskctl category <task> <meta|project|tool>`；`show` 第二行显示类别。
+- **兼容性**：旧客户端不传 `category` 不受影响；旧库自动迁移；`web/dist` 单产物继续同时支持根路径、Vite 代理与网关 `/p/taskcenter/`。
+
+### 8.3 前端：类别标识与概览页图表一期
+
+- **类别落地**：任务树每个任务行新增类别小标签（类别色浅底 + 边框，手机端并入第一行四列网格「编号 / 状态 / 类别 / 标题」）；筛选区新增「类别」下拉（带各类任务数）；任务抽屉头部与「任务信息」增加类别；新建任务弹窗第一行三列改为「所属里程碑 / 任务类别（附定义说明）/ 任务编号」；树底部图例增加类别色块；搜索匹配类别标签。
+- **概览页 `/overview`**（顶栏「概览」、手机底部标签栏第一项）：5 项 KPI（任务总数、完成率、平均进度、验收项完成率、执行体在线）+ 三张类别卡片（总数、状态构成条、进行中/待验收/完成/完成率，点击跳转任务树并预置类别筛选）+ 5 张图：
+  1. **里程碑节奏（自绘 HTML 时间条，`GanttTimeline.vue`）**：按主线分组、每行一个任务，分段绘制 创建→开始（灰）、执行（蓝渐变）、提交→验收（琥珀）、验收通过→完成（绿）、已取消（灰斜纹）；未结束段以当前时刻为右端点并叠加斜纹；红色虚线为当前时刻；待开始任务画创建时点圆点；悬停显示各阶段时间，点击行打开任务抽屉。桌面 5 档时间刻度，手机折叠中间刻度并压缩标签列。
+  2. **三类任务 × 状态分布（G2）**：`coordinate transpose` + `interval stackY`，x=类别、y=数量、color=状态（状态色取自 `/meta`）；图例自绘（HTML）以统一风格并规避 G2 图例尺寸不可控。
+  3. **执行体负载（G2）**：`interval stackY` 堆叠柱状图，x=负责人（assignee，空为「未指派」）、y=任务数、color=状态；数据来自 `store.allTasks`（不受树筛选影响）。
+  4. **验收项完成率（自绘进度条 + 数字）**：按类别汇总 `subtask_done / subtask_total`，列出任务数、已设/未设验收项数以及全部任务合计。
+  5. **任务依赖关系（G6 5，按需加载，`DependencyGraph.vue`）**：`antv-dagre` LR 布局绘制「前置 → 后继」有向图，节点按状态着色、标签为任务编号，支持拖拽/缩放；**当前数据 `depends_on` 全为空时显示空态说明，且不加载 G6 代码块**；已用临时依赖（3 条边）实测渲染通过后恢复。
+- **响应式**：≤1180px 图表网格与 KPI 折行；≤768px 全部单列、KPI 两列（第 5 项占满整行）、类别卡片单列、甘特去掉横向滚动直接在容器内缩放时间轴、G2 图高度略降；概览页所有卡片与树页共用 `--tc-*` 变量。
+- **图表运行时**：`@antv/g2 5.4.9`、`@antv/g6 5.1.1`（`web/package.json`）。**G2 与 G6 均为按需动态加载**：`OverviewView` 路由块仅 22.84 kB（gzip 8.47 kB，含甘特与验收项自绘组件），进入概览后 `import("@antv/g2")` 异步加载 G2（拆为 `index.esm-*.js` 694.37 kB + `esm-*.js` 630.88 kB）；G6 仅在存在 `depends_on` 边时 `import("@antv/g6")`（`esm-*.js` 745.54 kB，gzip 223.91 kB）；主包 1,099.17 kB（gzip 363.48 kB，与上一版相当）。这样在无 gzip 的公网网关链路（实测 1MB≈3.5–4s）下，概览页骨架与甘特先渲染，统计图在 G2 块到位后填充。每次 `summary/tree` 刷新时 G2 实例销毁重建（`autoFit` 自适应容器），组件卸载时 `destroy()`。
+- **截图**：`docs/screenshots/overview-desktop.png`、`overview-mobile.png`、`tree-desktop.png`、`tree-mobile.png`、`drawer-desktop.png`（另 `desktop-tree.png` 等为上一版保留）。
+
+### 8.4 测试与验证
+
+- 新增 `backend/tests/test_category.py`（12 项）：`/meta` 三类清单、默认 `meta` 与展示字段、创建带类别与事件、非法类别 422、PATCH 类别 + `task.updated` 事件 + 幂等空更新、非 Owner 403、`/tree` 与 `/tasks` 按类别筛选与 `q` 匹配类别标签、`/summary by_category` 与状态细分、`infer_category`、`normalize_category`、v1 库迁移回填（`DROP COLUMN category` 后重新打开，含幂等复开）、导入器分类。合计 **39 passed**。
+- 前端 `vue-tsc --noEmit` 通过、`vite build` 通过；无头 Chromium（1440×900 / 390×844 DPR2）实测概览页、任务树、抽屉、新建弹窗，无控制台错误、无横向溢出；G6 依赖图在临时 3 条依赖下渲染 6 节点 3 边。
+
+## 9. AI 知识改进点与 A1 / A2 落地（2026-12-26 20:xx 更新，接口向后兼容）
+
+### 9.1 背景与范围
+
+`meta/patterns/` 现有 14 个主题、**84 张模式卡**（7 张 adopted、77 张 verified，口径见 `meta/patterns/00-能力图谱.md`）。逐卡核对任务中心现状后，筛出 **10 条可直接借鉴的改进点**：优先改进 **A1~A7**（引用 P-68 / P-37 / P-77·P-19 / P-15 / P-60 / P-84 / P-04），低优先 **B1~B3**（P-26 / P-27 / P-54）；另有 5 项“已对齐（不必改）”（8 状态值、依赖防环、验收项全完成才可 submit、终态锁定、append-only + seq + 角色分离/心跳/WAL 等）。
+
+本轮范围：**A1、A2 落代码并部署 W3；A3 口径变更不落代码，在页面上标记「待拍板」；其余 7 条保持 `open`**。正式升级流程（卡片 `verified → adopted`、`meta/catalog.json` 记 D-xx）**未执行**，`process.formal_upgrade_pending = true` 待 owner 确认；`meta/patterns` 卡片与 `meta/catalog.json` 本轮未改。
+
+### 9.2 A1 / P-68：SSE 有界队列、溢出显式断开与 Last-Event-ID 续传
+
+| 项 | 落点 | 说明 |
+|---|---|---|
+| 有界队列 | `broker.py` `EventBroker(capacity)` | 每订阅者 `Subscriber(queue=asyncio.Queue(maxsize=capacity))`；容量来自配置 `sse_capacity` |
+| 单次编码扇出 | `EventBroker.encode_event / publish` | 一条事件只拼帧一次（`id: <seq>\nevent: task_event\ndata: {json}\n\n`），同一字符串投递给所有订阅者 |
+| 溢出显式断开 | `EventBroker._overflow` + `app.py /stream` | 慢消费者队列满：移出广播集合、`overflow_total += 1`、清空积压、只投递一帧 `event: overflow`（`{seq, capacity, reason:"subscriber_overflow"}`），生成器发出后 `break` 显式断开；`notify()` 控制消息同规则 |
+| 续传 | `GET /api/v1/stream` + `service.replay_events` | 读标准请求头 `Last-Event-ID`（或 `?last_event_id=`）：**先订阅再回放**，`after_seq` 之后最多 `sse_replay_limit` 条按 seq 顺序补发，与队列按 `high_water` 去重；超过上限不回放，只发 `overflow{seq, since, limit, reason:"replay_truncated"}` 再发 `hello{seq, replayed:0}`；正常回放后 `hello{seq, replayed:N}`；无游标时 `hello{seq, replayed:0}` |
+| 响应头 | `/stream` | `Cache-Control: no-cache, no-transform`、`X-Accel-Buffering: no`、**`X-Content-Type-Options: nosniff`**、`Connection: keep-alive`；空闲 15s 发 `: ping` |
+| 配置 | `config.py` | `TASK_CENTER_SSE_CAPACITY`（默认 1000）、`TASK_CENTER_SSE_REPLAY_LIMIT`（默认 500）；`GET /api/v1/health` 新增 `sse_capacity / sse_overflow_total / sse_replay_limit` |
+| 前端 | `stores/task.ts` | `EventSource` 新增 `overflow` 监听：切轮询 + `startPolling()` + `refresh()` + `loadRecentEvents()`；EventSource 自动重连时浏览器自带 `Last-Event-ID`，服务端据此回放 |
+
+### 9.3 A2 / P-37：`next` 确定性选择与写范围冲突门
+
+- **写范围归一化** `_scope_root`：小写、正斜杠、去 `./` 前缀与 `/**`、`/*` 后缀、去尾 `/`；`_scope_overlap` 按路径段判重叠（相等或目录前缀 `a.startswith(b + "/")`）。
+- **冲突门** `_scope_conflicts` / `_require_no_scope_conflict`：同里程碑内 `todo/started` 任务（排除自身）写范围重叠 → **409 `scope_conflict`**，`detail = {milestone_id, conflicts:[{task_id, title, status, status_label, overlaps:[{ours, theirs}]}]}`。`POST /api/v1/tasks` 在依赖防环后校验；`PATCH /api/v1/tasks/{id}` 仅在非终态任务且 `write_scope` / `milestone_id` 变更时校验；**导入通道 `source="import"` 豁免**（历史快照允许保留重叠）。
+- **下一任务** `_pick_next` / `get_next_task`：候选 = `todo` 且依赖全部 `done`（带 `?agent=` 时再限定 `assignee`）；排序 = **优先级 `P0→P3` → 依赖数（少优先） → 任务编号**；每个候选附 `depends_on_count`、`parallel`（`write_scope` 非空且不与在制 `started` 任务冲突）、`scope_conflicts`。
+  - `GET /api/v1/next[?agent=]` → `{generated_at, agent|null, rule, candidates, next}`；未登记的 `agent` → **404 `agent_not_found`**。
+  - `GET /api/v1/agents/{id}/work` 新增 `next`、`next_rule` 与 `hints.next`。
+  - CLI：`taskctl next [--agent X] [--all] [--json]`（打印排序规则、候选与 `[P 可并行]` 标记）。
+
+### 9.4 改进点目录、接口与「改进点」页
+
+- **生成脚本** `scripts/build_improvements.py`（人工整理 `PICKS`（A1~A7 / B1~B3）、`ALIGNED`（5 项）、`USAGE`、`PROCESS`，解析 `meta/patterns/P-*.md` 头部的状态、状态说明、主题、V2 落点、主参照、复核级别与标题）→ 输出只读快照 `backend/taskcenter/improvements.json`；`--check` 忽略 `generated_at` 比较，可在改动后校验是否需重建。
+- **后端** `backend/taskcenter/improvements.py`：只读快照 + 运行期用任务 `tags` 关联（含 `A1` 或 `improvement:A1` 即视为该改进点的关联任务）。
+  - `GET /api/v1/improvements?status=&group=&q=`：状态 `open`（待评估）/ `adopted`（已采纳·实施中）/ `implemented`（已落地），分组 `high`（A1~A7）/ `low`（B1~B3），`q` 匹配编号、标题、做法、现状、建议、卡号与卡片标题；非法值 **422 `invalid_status` / `invalid_group`**。返回 `summary{total, filtered, high, low, by_status, implemented, open, linked, decision_required}`、`items`（含 `cards / card_meta / aligned_tag / decision / implemented / linked_tasks`）、`aligned`、`usage`、`process`、`source`（84 卡 / 7 adopted / 77 verified / 引用 11 张）。
+  - `GET /api/v1/improvements/{id}`（编号大小写归一；不存在 **404 `improvement_not_found`**）。
+  - `POST /api/v1/improvements/{id}/task`（owner 权限，body 可省略；可指定 `milestone_id / assignee / reviewer / priority / actor`）：**幂等**——已有带标签的关联任务直接返回 **200 `created:false`**，否则 **201 `created:true`**。默认落入里程碑 `MS-IMPROVE`（名「改进点落地（AI 知识模式卡）」，不存在时自动建在 `ML-HUB` 主线；无主线 **409 `milestone_required`**）；任务 `title = "<编号> <标题>"`、`description` 含来源/做法/现状/建议/待拍板、`refs = 引用卡号`、`tags = ["improvement", "<编号>"]`，类别沿用改进点类别（tool 等），优先级默认 high→P1 / low→P2。部署后 20:17–20:18 由 W1 在生产库通过页面把 **A3、B3** 转为任务（**T-001 `A3 …`（todo / P1）、T-002 `B3 …`（todo / P2）**，自动创建里程碑 `MS-IMPROVE`，`linked` 0→2、任务数 14→16；其余 8 条未转）。幂等行为已在 pytest 临时库与本机 8900 本地库验证。
+- **CLI**：`taskctl improvements [--group high|low] [--status open|adopted|implemented] [--q 关键字] [--json]`；`taskctl improve-task <编号> [--milestone M] [--assignee X] [--reviewer Y] [--priority P?] [--actor W1] [--json]`。
+- **前端** `web/src/views/ImprovementsView.vue`（路由 `/improvements`，顶栏「改进点」+ 手机底部标签栏第 3 项，标签栏现为 5 项：概览 / 任务树 / 改进点 / 执行体 / 接口指南，390px 下每项 72px 无溢出）：
+  - 5 项 KPI（改进点 10、已落地 2/10、引用模式卡 11/84、关联任务、已对齐 5）；
+  - 筛选条：搜索（220ms 防抖）、分组 tab（全部 10 / 优先改进 7 / 低优先 3）、状态下拉、显示计数、清空筛选；
+  - 改进点卡片：编号、优先级/状态/类别 pill、待拍板标记、「转为任务」按钮（非 owner 点击会显示 403 错误提示）、模式卡 chips（`verified/adopted` + V2 落点）、三栏「做法（借鉴）/ 我们当前情况 / 建议改法」、待拍板说明、已落地区块（时间、summary、接口 chips、测试文件）、关联任务 chips（点击跳任务树并打开抽屉 `#/?task=ID`）；
+  - 底部两栏「已对齐（不必改）」与「怎么用这些结论」+ 流程提示 + 快照时间与生成命令；≤1180px / ≤768px 响应式（KPI 两列、三栏改单栏、按钮占满行）。
+  - 接口指南页同步补充 `/next`、`/improvements` 三个接口、`409 scope_conflict` 与 SSE 的 P-68 语义说明。
+- **当前状态**：A1、A2 = `implemented`（带落点/接口/测试清单）；A3 带 `decision` 文本（**待 owner 拍板**：① 执行体只提交证据、验收人在 accept 时确认；② 保留执行体/负责人可勾但 `submit` 增加证据门），且已转为任务 **T-001**；B3 已转为任务 **T-002**；A7 引用已 adopted 的 P-04；其余 8 条 `open`。生产 `linked = 2`。
+
+### 9.5 测试、构建与截图
+
+- 后端新增 `backend/tests/test_next_scope.py`（5 项：未登记 agent 404、确定性排序与 `/agents/{id}/work` 集成、优先级→依赖数→编号、并行资格与 started 冲突、创建/更新的 409 写范围门）与 `backend/tests/test_improvements.py`（3 项：目录结构与 summary、筛选与错误码、转任务权限 + 201/200 幂等 + 字段落点）；`test_realtime.py` 新增有界队列溢出/单次编码用例与两个真实 uvicorn SSE 用例（Last-Event-ID 回放 61~64 之类增量、回放超限 `replay_truncated` 且 overflow 先于 hello），`conftest.py` 的 `task_payload` 默认 `write_scope` 改为 `[]`（避免多任务共用夹具撞冲突门）。合计 **49 passed**。
+- 前端 `pnpm typecheck` 通过、`pnpm build` 通过（`ImprovementsView-vI24VY4M.js` 11.06 kB gzip 4.49 kB + CSS 10.43 kB；入口 `index-B1t5idBS.js` 1,100.72 kB，G2/G6 仍按需加载）。
+- 无头 Chromium（1440×900 / 390×844）实测：改进点页 10 张卡片、`scrollWidth == clientWidth`、无控制台错误；点「转为任务」（本地库 B1）toast「已创建任务 T-001：…」、KPI 关联任务 0→1、按钮变「再转任务」；概览页、接口指南回归无错误。截图：`docs/screenshots/improvements-desktop.png`（1440×3868 整页）、`improvements-mobile.png`（390×844）。
+- 公网网关复测见 `docs/03-W3部署与网关接入记录.md` §9。
+
+### 9.6 待办
+
+- **需 owner 拍板**：A3 两个口径选项；是否走正式流程把 P-68 / P-37 等卡从 `verified` 升 `adopted` 并在 `meta/catalog.json` 记 D-xx。
+- **后续改进点**（均为 `open`）：A4（P-15 审批是暂停不是失败：乐观锁 / 幂等键与身份边界）、A5（P-60 handoff 控制权转移：显式事件与可达性）、A6（P-84 安全重启与双探针：`/healthz` `/readyz`、排空预检）、A7（P-04 掉线占卡只披露不自动回收：stale / overdue 风险与显式 reap）、B1（P-26 敏感信息脱敏：事件/评论/证据的密钥形态掩码）、B2（P-27 待办老化提醒：待验收老化/阻塞/超期走通知或 webhook）、B3（P-54 用量口径：任务可选 usage 字段，未知不补 0，**已转任务 T-002**）。A3 待拍板口径已对应任务 **T-001**（MS-IMPROVE 里程碑下，todo）。
+- 公网网关对静态资源未做 gzip（入口 JS 1.1 MB 约 3–4 s）；实测偶发一次入口 JS `ERR_CONNECTION_RESET`，重试即恢复，建议后续加压缩或重试。

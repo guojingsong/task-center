@@ -13,6 +13,7 @@ const form = reactive({
   id: "",
   title: "",
   description: "",
+  category: "meta",
   assignee: "",
   reviewer: "W2",
   priority: "P1",
@@ -47,6 +48,7 @@ watch(
     form.id = "";
     form.title = "";
     form.description = "";
+    form.category = "meta";
     form.assignee = "";
     form.reviewer = store.agents.find((a) => a.id === "W2") ? "W2" : reviewerOptions.value[0]?.id || "";
     form.priority = "P1";
@@ -89,6 +91,7 @@ async function submit(): Promise<void> {
       milestone_id: form.milestone_id,
       title: form.title.trim(),
       description: form.description.trim(),
+      category: form.category,
       assignee: form.assignee || null,
       reviewer: form.reviewer || null,
       priority: form.priority,
@@ -115,11 +118,17 @@ async function submit(): Promise<void> {
   <el-dialog :model-value="modelValue" title="新建任务" width="680px" top="6vh" append-to-body destroy-on-close @update:model-value="close">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="dialog-alert" />
     <el-form label-position="top" @submit.prevent>
-      <div class="grid-2">
+      <div class="grid-3">
         <el-form-item label="所属里程碑" required>
           <el-select v-model="form.milestone_id" filterable placeholder="选择里程碑" style="width: 100%">
             <el-option v-for="m in milestoneOptions" :key="m.id" :value="m.id" :label="m.label" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="任务类别">
+          <el-select v-model="form.category" style="width: 100%">
+            <el-option v-for="c in store.meta?.categories ?? []" :key="c.value" :value="c.value" :label="c.label" />
+          </el-select>
+          <div class="field-hint">{{ store.meta?.categories?.find((c) => c.value === form.category)?.desc || "" }}</div>
         </el-form-item>
         <el-form-item label="任务编号（可选，留空自动生成）">
           <el-input v-model="form.id" placeholder="例如 M1-05 / T-101" />
@@ -198,7 +207,22 @@ async function submit(): Promise<void> {
   width: 100%;
 }
 
+.field-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--tc-faint);
+}
+
 :deep(.el-input-number .el-input__inner) {
   text-align: left;
+}
+
+@media (max-width: 560px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
 }
 </style>

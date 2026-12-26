@@ -15,6 +15,15 @@ export interface StatusMeta {
   desc: string;
 }
 
+export type Category = "meta" | "project" | "tool";
+
+export interface CategoryMeta {
+  value: Category;
+  label: string;
+  color: string;
+  desc: string;
+}
+
 export interface PriorityMeta {
   value: string;
   label: string;
@@ -35,6 +44,7 @@ export interface Meta {
   version: string;
   node_types: { value: string; label: string }[];
   statuses: StatusMeta[];
+  categories: CategoryMeta[];
   priorities: PriorityMeta[];
   transitions: TransitionDef[];
   agent_roles: { value: string; label: string }[];
@@ -50,6 +60,28 @@ export interface ContainerStats {
   health: string;
 }
 
+export interface TestInfo {
+  cmd?: string;
+  exit_code?: number;
+}
+
+/** 任务用量（P-54 / B3）：只含已上报字段，缺失字段视为未知（不补 0）。 */
+export type UsageMap = Record<string, number>;
+
+export interface UsageFieldStat {
+  sum: number;
+  reported: number;
+  unknown: number;
+  derived?: number;
+}
+
+export interface UsageSummary {
+  tasks_total: number;
+  tasks_reported: number;
+  tasks_unknown: number;
+  fields: Record<string, UsageFieldStat>;
+}
+
 export interface SubtaskNode {
   uid: string;
   type: "subtask";
@@ -60,6 +92,7 @@ export interface SubtaskNode {
   status: "todo" | "done";
   done: boolean;
   evidence: string;
+  tests: TestInfo | null;
   done_at: string | null;
   done_by: string | null;
   sort_order: number;
@@ -75,6 +108,10 @@ export interface TaskNode {
   status: Status;
   status_label: string;
   status_color: string;
+  category: Category;
+  category_label: string;
+  category_color: string;
+  category_desc: string;
   priority: string;
   priority_label: string;
   priority_color: string;
@@ -89,6 +126,8 @@ export interface TaskNode {
   base_commit: string;
   sla_hours: number | null;
   due_at: string | null;
+  usage: UsageMap | null;
+  reap_count: number;
   progress: number;
   subtask_total: number;
   subtask_done: number;
@@ -205,6 +244,13 @@ export interface TaskDetail {
   dependents: TaskBrief[];
   events: TaskEvent[];
   generated_at: string;
+  /** 仅转交 / 回收等动作的响应附带：告警（如 target_offline）、幂等回放标记 */
+  warnings?: string[];
+  handoff?: { from: string; to: string; reason: string; target_online: boolean };
+  reaped?: boolean;
+  already?: boolean;
+  reap_count?: number;
+  idempotent_replay?: boolean;
 }
 
 export interface Risk {
@@ -217,6 +263,19 @@ export interface Risk {
   since: string | null;
   age_hours: number | null;
   message: string;
+  /** 离线占卡风险可显式回收（Owner） */
+  reapable?: boolean;
+  last_heartbeat_at?: string | null;
+  due_at?: string | null;
+  due_source?: string;
+}
+
+export interface CategorySummary {
+  category: Category;
+  label: string;
+  color: string;
+  total: number;
+  by_status: Record<Status, number>;
 }
 
 export interface Summary {
@@ -240,6 +299,8 @@ export interface Summary {
     items: { id: string; name: string; role: string; online: boolean; status: string; current_task_id: string | null; last_heartbeat_at: string | null }[];
   };
   by_assignee: { assignee: string; total: number; started: number; review: number; blocked: number; done: number; todo: number; other: number }[];
+  by_category: CategorySummary[];
+  usage: UsageSummary;
   risks: Risk[];
 }
 
@@ -262,4 +323,108 @@ export interface ApiErrorShape {
   error?: string;
   message?: string;
   detail?: unknown;
+}
+
+// ------------------------------ AI 知识改进点（/improvements） ------------------------------
+export type ImprovementStatus = "open" | "adopted" | "implemented";
+
+export interface ImprovementCardMeta {
+  no: string;
+  title: string;
+  card_status: string;
+  gap_note: string;
+  theme: string;
+  v2_landing: string;
+  primary_refs: string;
+  review_level: string;
+  file: string;
+}
+
+export interface ImprovementLinkedTask {
+  id: string;
+  title: string;
+  status: Status;
+  status_label: string;
+  status_color: string;
+  priority: string;
+  assignee: string | null;
+  category: Category;
+  category_label: string;
+}
+
+export interface ImprovementImplemented {
+  at: string;
+  summary: string;
+  api: string[];
+  tests: string;
+}
+
+export interface ImprovementItem {
+  id: string;
+  group: "high" | "low";
+  group_label: string;
+  priority: string;
+  priority_label: string;
+  priority_color: string;
+  status: ImprovementStatus;
+  status_label: string;
+  status_color: string;
+  category: Category;
+  category_label: string;
+  category_color: string;
+  title: string;
+  cards: string[];
+  card_meta: ImprovementCardMeta[];
+  approach: string;
+  current: string;
+  suggestion: string;
+  decision?: string;
+  implemented?: ImprovementImplemented;
+  linked_tasks: ImprovementLinkedTask[];
+}
+
+export interface ImprovementAligned {
+  key: string;
+  title: string;
+  detail: string;
+}
+
+export interface ImprovementSource {
+  patterns_dir?: string;
+  cards_total?: number;
+  cards_adopted?: number;
+  cards_verified?: number;
+  cards_used?: number;
+  cards_used_list?: string[];
+  atlas?: string;
+  generator?: string;
+}
+
+export interface ImprovementsResponse {
+  generated_at: string | null;
+  source: ImprovementSource;
+  summary: {
+    total: number;
+    filtered: number;
+    high: number;
+    low: number;
+    by_status: Record<ImprovementStatus, number>;
+    implemented: number;
+    adopted: number;
+    open: number;
+    linked: number;
+    decision_required: number;
+  };
+  statuses: { value: ImprovementStatus; label: string; color: string; count: number }[];
+  groups: { value: "high" | "low"; label: string; desc: string; count: number }[];
+  items: ImprovementItem[];
+  aligned: ImprovementAligned[];
+  usage: string[];
+  process: { formal_upgrade_pending?: boolean; note?: string };
+}
+
+export interface ImprovementTaskResult {
+  created: boolean;
+  task: TaskNode;
+  improvement: ImprovementItem;
 }

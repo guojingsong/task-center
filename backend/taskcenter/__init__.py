@@ -8,7 +8,8 @@
   service  —— 领域服务（唯一写入口，所有状态变化都落事件）
   app      —— FastAPI 路由与静态资源托管
   importer —— 从 V2 现有快照导入（只读）
+  redaction —— 敏感信息脱敏（P-26 / B1）
   cli      —— 供执行 AI 使用的命令行客户端 taskctl
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

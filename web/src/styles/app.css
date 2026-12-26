@@ -3,15 +3,27 @@
   --tc-text: #1e293b;
   --tc-muted: #64748b;
   --tc-faint: #94a3b8;
-  --tc-line: #e4e9f2;
-  --tc-line-soft: #eef2f7;
+  --tc-line: #e2e8f2;
+  --tc-line-soft: #edf1f7;
   --tc-bg: #f2f4f9;
   --tc-card: #ffffff;
   --tc-primary: #3451b2;
+  --tc-primary-strong: #2b4498;
   --tc-primary-soft: #eef2ff;
-  --tc-radius: 12px;
-  --tc-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -14px rgba(15, 23, 42, 0.18);
+  --tc-accent: #8b5cf6;
+  --tc-radius: 14px;
+  --tc-radius-sm: 10px;
+  --tc-topbar-h: 58px;
+  --tc-max-width: 1700px;
+  --tc-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px -18px rgba(15, 23, 42, 0.26);
+  --tc-shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.06), 0 18px 40px -20px rgba(15, 23, 42, 0.32);
+  --tc-safe-bottom: env(safe-area-inset-bottom, 0px);
   --tc-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 html,
@@ -22,13 +34,19 @@ body,
 
 body {
   margin: 0;
-  background: var(--tc-bg);
+  background-color: var(--tc-bg);
+  background-image: radial-gradient(1100px 420px at 12% -12%, rgba(52, 81, 178, 0.09), transparent 62%),
+    radial-gradient(900px 380px at 100% -10%, rgba(139, 92, 246, 0.08), transparent 58%);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
   color: var(--tc-text);
   font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13.5px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
 }
 
 * {
@@ -67,9 +85,12 @@ a {
 }
 
 .topbar {
-  height: 60px;
-  background: #ffffff;
+  height: var(--tc-topbar-h);
+  background: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  backdrop-filter: saturate(180%) blur(14px);
   border-bottom: 1px solid var(--tc-line);
+  box-shadow: 0 6px 18px -18px rgba(15, 23, 42, 0.45);
   display: flex;
   align-items: center;
   gap: 26px;
@@ -89,12 +110,12 @@ a {
 .brand__mark {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: linear-gradient(135deg, #3451b2 0%, #5b6ef5 55%, #8b5cf6 100%);
   display: grid;
   place-items: center;
   color: #fff;
-  box-shadow: 0 4px 10px -3px rgba(52, 81, 178, 0.55);
+  box-shadow: 0 4px 12px -3px rgba(52, 81, 178, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .brand__text {
@@ -132,12 +153,12 @@ a {
   align-items: center;
   gap: 6px;
   height: 34px;
-  padding: 0 13px;
-  border-radius: 8px;
+  padding: 0 14px;
+  border-radius: 999px;
   color: var(--tc-muted);
   font-weight: 500;
   font-size: 13.5px;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .nav-link:hover {
@@ -148,6 +169,7 @@ a {
 .nav-link.is-active {
   color: var(--tc-primary);
   background: var(--tc-primary-soft);
+  box-shadow: inset 0 0 0 1px rgba(52, 81, 178, 0.14);
   font-weight: 600;
 }
 
@@ -236,7 +258,7 @@ a {
 .icon-ghost-btn {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--tc-line);
   background: #fff;
   color: var(--tc-muted);
@@ -255,7 +277,7 @@ a {
 .app-main {
   flex: 1;
   width: 100%;
-  max-width: 1700px;
+  max-width: var(--tc-max-width);
   margin: 0 auto;
   padding: 18px 24px 44px;
 }
@@ -364,11 +386,23 @@ a {
 /* ---------- Element Plus 局部微调 ---------- */
 .el-button {
   font-weight: 500;
+  border-radius: 9px;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.05s;
 }
 
 .el-button--small {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
+}
+
+.el-button:active {
+  transform: translateY(1px);
+}
+
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: 9px;
 }
 
 .el-drawer__body {
@@ -376,7 +410,8 @@ a {
 }
 
 .el-dialog {
-  border-radius: 14px;
+  border-radius: 16px;
+  box-shadow: var(--tc-shadow-pop);
 }
 
 .el-dialog__header {
@@ -394,11 +429,11 @@ a {
 }
 
 .el-message-box {
-  border-radius: 14px;
+  border-radius: 16px;
 }
 
 .el-popper.is-light {
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 /* ---------- 页面级标题 ---------- */
@@ -432,6 +467,7 @@ a {
   font-size: 12.5px;
 }
 
+/* ---------- 平板与中屏 ---------- */
 @media (max-width: 1180px) {
   .topbar {
     gap: 12px;
@@ -448,5 +484,90 @@ a {
   }
   .app-main {
     padding: 14px 14px 36px;
+  }
+}
+
+/* ---------- 手机（≤ 768px，与 lib/viewport.ts 断点一致） ---------- */
+@media (max-width: 768px) {
+  body {
+    font-size: 14px;
+  }
+
+  /* 底部标签栏占位 + 安全区 */
+  .app-main {
+    padding: 12px 12px calc(82px + var(--tc-safe-bottom));
+  }
+
+  /* 输入控件字号 ≥16px，避免 iOS 聚焦自动放大 */
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__wrapper,
+  .el-input-number .el-input__inner {
+    font-size: 16px;
+  }
+
+  .el-select__wrapper {
+    min-height: 36px;
+  }
+
+  .el-input--small .el-input__wrapper,
+  .el-select--small .el-select__wrapper {
+    min-height: 36px;
+  }
+
+  .el-button--small {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .el-button {
+    min-height: 36px;
+  }
+
+  .el-dialog {
+    max-width: calc(100vw - 20px);
+    margin-top: 4vh !important;
+    margin-bottom: 4vh;
+    border-radius: 16px;
+  }
+
+  .el-dialog__header {
+    padding: 16px 16px 6px;
+  }
+
+  .el-dialog__body {
+    padding: 10px 16px 16px;
+  }
+
+  .el-dialog__footer {
+    padding: 8px 16px 16px;
+  }
+
+  .el-message-box {
+    max-width: calc(100vw - 32px);
+  }
+
+  .el-drawer {
+    box-shadow: none;
+  }
+
+  .page-head {
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .page-head__title {
+    font-size: 18px;
+  }
+
+  .page-head__desc {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .tc-card {
+    border-radius: 13px;
   }
 }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { Flag, WarningFilled } from "@element-plus/icons-vue";
 import { useTaskStore } from "../stores/task";
 
 const store = useTaskStore();
 const mainlines = computed(() => store.tree?.mainlines ?? []);
 const risks = computed(() => store.summary?.risks ?? []);
+/** 手机端风险提示默认只显示前两条，可展开全部。 */
+const risksExpanded = ref(false);
 
 function selectMainline(id: string): void {
   store.filters.mainline = id;
@@ -62,24 +64,29 @@ function selectMainline(id: string): void {
         <h3 class="card-title"><el-icon><WarningFilled /></el-icon>风险提示</h3>
         <span class="card-sub">{{ risks.length }} 项</span>
       </div>
-      <div v-if="!risks.length" class="empty-hint">当前没有阻塞、超时无进展或待验收老化</div>
-      <div v-else class="risk-list">
-        <button
-          v-for="r in risks"
-          :key="r.code + r.task_id"
-          class="risk-item"
-          :class="`risk-item--${r.level}`"
-          @click="store.selectTask(r.task_id)"
-        >
-          <span class="risk-item__dot" />
-          <span class="risk-item__body">
-            <span class="risk-item__title"><span class="mono">{{ r.task_id }}</span> {{ r.message }}</span>
-            <span class="risk-item__meta">
-              {{ r.title }}<template v-if="r.age_hours !== null && r.age_hours !== undefined"> · 已持续 {{ r.age_hours }} 小时</template>
+      <div v-if="!risks.length" class="empty-hint">当前没有阻塞、超时无进展、待验收老化、负责人离线占卡或超期</div>
+      <template v-else>
+        <div class="risk-list" :class="{ 'is-expanded': risksExpanded }">
+          <button
+            v-for="r in risks"
+            :key="r.code + r.task_id"
+            class="risk-item"
+            :class="`risk-item--${r.level}`"
+            @click="store.selectTask(r.task_id)"
+          >
+            <span class="risk-item__dot" />
+            <span class="risk-item__body">
+              <span class="risk-item__title"><span class="mono">{{ r.task_id }}</span> {{ r.message }}</span>
+              <span class="risk-item__meta">
+                {{ r.title }}<template v-if="r.age_hours !== null && r.age_hours !== undefined"> · 已持续 {{ r.age_hours }} 小时</template>
+              </span>
             </span>
-          </span>
+          </button>
+        </div>
+        <button v-if="risks.length > 2" type="button" class="risk-more" :aria-expanded="risksExpanded" @click="risksExpanded = !risksExpanded">
+          {{ risksExpanded ? "收起风险" : `查看全部 ${risks.length} 项` }}
         </button>
-      </div>
+      </template>
     </div>
   </aside>
 </template>
@@ -263,6 +270,11 @@ function selectMainline(id: string): void {
   overflow-y: auto;
 }
 
+/* 仅手机端显示：风险列表展开开关 */
+.risk-more {
+  display: none;
+}
+
 .risk-item {
   display: flex;
   align-items: flex-start;
@@ -321,6 +333,13 @@ function selectMainline(id: string): void {
   max-width: 220px;
 }
 
+.ml-item:focus-visible,
+.risk-item:focus-visible {
+  outline: 2px solid var(--tc-primary);
+  outline-offset: 1px;
+}
+
+/* 平板：侧栏折到内容上方，两卡并排 */
 @media (max-width: 1180px) {
   .sidebar {
     width: 100%;
@@ -329,6 +348,119 @@ function selectMainline(id: string): void {
   }
   .side-card {
     flex: 1 1 320px;
+  }
+}
+
+/* 手机：主线改为横向滑动卡片，风险卡片收紧 */
+@media (max-width: 768px) {
+  .sidebar {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .side-card {
+    flex: none;
+    width: 100%;
+    padding: 10px 10px 9px;
+    border-radius: 13px;
+  }
+
+  .side-card__head {
+    padding: 0 2px 7px;
+  }
+
+  .side-card .card-title {
+    font-size: 13.5px;
+  }
+
+  .ml-list {
+    flex-direction: row;
+    gap: 8px;
+    overflow-x: auto;
+    margin: 0 -2px;
+    padding: 0 2px 4px;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .ml-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ml-item {
+    flex: 0 0 auto;
+    width: 154px;
+    padding: 8px 9px;
+    gap: 7px;
+    border: 1px solid var(--tc-line-soft);
+    border-radius: 10px;
+    background: #fff;
+    scroll-snap-align: start;
+  }
+
+  .ml-item.is-active {
+    background: var(--tc-primary-soft);
+    border-color: #cfd9ff;
+  }
+
+  .ml-item__dot {
+    margin-top: 4px;
+  }
+
+  .ml-item__name {
+    font-size: 12.5px;
+  }
+
+  .ml-item__chips {
+    display: none;
+  }
+
+  .ml-item__meta {
+    font-size: 11px;
+  }
+
+  .risk-list {
+    max-height: 128px;
+  }
+
+  .risk-list.is-expanded {
+    max-height: 260px;
+  }
+
+  .risk-list:not(.is-expanded) .risk-item:nth-child(n + 3) {
+    display: none;
+  }
+
+  .risk-more {
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    margin: 4px 2px 0;
+    padding: 0 8px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--tc-primary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .side-card .empty-hint {
+    padding: 5px 4px 4px;
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .risk-item {
+    padding: 6px 6px;
+  }
+
+  .risk-item__meta {
+    max-width: none;
   }
 }
 </style>
