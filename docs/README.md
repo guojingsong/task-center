@@ -303,3 +303,41 @@ W3 上保留上一版前端产物于 `C:/rhgc/task-center/web/dist_prev/`；回�
 - **需 owner 拍板**：A3 两个口径选项；是否走正式流程把 P-68 / P-37 等卡从 `verified` 升 `adopted` 并在 `meta/catalog.json` 记 D-xx。
 - **后续改进点**（均为 `open`）：A4（P-15 审批是暂停不是失败：乐观锁 / 幂等键与身份边界）、A5（P-60 handoff 控制权转移：显式事件与可达性）、A6（P-84 安全重启与双探针：`/healthz` `/readyz`、排空预检）、A7（P-04 掉线占卡只披露不自动回收：stale / overdue 风险与显式 reap）、B1（P-26 敏感信息脱敏：事件/评论/证据的密钥形态掩码）、B2（P-27 待办老化提醒：待验收老化/阻塞/超期走通知或 webhook）、B3（P-54 用量口径：任务可选 usage 字段，未知不补 0，**已转任务 T-002**）。A3 待拍板口径已对应任务 **T-001**（MS-IMPROVE 里程碑下，todo）。
 - 公网网关对静态资源未做 gzip（入口 JS 1.1 MB 约 3–4 s）；实测偶发一次入口 JS `ERR_CONNECTION_RESET`，重试即恢复，建议后续加压缩或重试。
+
+## 10. 第二批改进点落地：A3 / A4 / A5 / A6 / A7 / B1 / B3（2026-12-26 21:43 更新，版本 2.1.0）
+
+### 10.1 范围与口径
+
+第二批把改进点从 2 条推到 **8 条 implemented + 1 条 adopted（A4 实施中）+ 1 条 open（B2）**；对应任务 **T-001（A3）、T-002（B3）** 已在生产库按状态机推进到 `done`（accept 由 W2 复核、merge ref `b86f55e`）。**A3 采用口径 ②**：保留执行体/负责人可勾选验收项（勾选归属不变），`submit` 增加证据门；口径 ①（验收项只归评审者、accept 时确认）保留为后续可选。代码已合入 GitHub `guojingsong/task-center` master `b86f55e`（98 文件，+10091/-446，66 passed）。
+
+### 10.2 各改进点落点（v2.1.0）
+
+| 项 | 内容 | 接口 / 事件 | 测试 |
+|---|---|---|---|
+| A3 / P-77·P-19 | 证据门：submit 前每个已完成验收项必须有 `evidence`（409 `evidence_missing`，detail.missing 列缺项）；完成可带 `tests:{cmd, exit_code}`，退出码非 0 返回 409 `tests_failed`（失败不记账），tests 存 `subtasks.tests` 并进完成事件；评论 `kind=ruling` → `task.ruling`（标签「裁定（Ruling）」） | `POST /tasks/{id}/transition`、`POST /subtasks/{sid}/complete`、`POST /tasks/{id}/comment` | test_evidence_ruling.py |
+| A4 / P-15（部分） | transition 支持 `expected_version` 乐观锁（不符 409 `version_conflict`）与 `idempotency_key` 幂等键（同 key 重放返回 `idempotent_replay:true`，不重复写事件、不再推进版本；同 key 他用 409 `idempotency_conflict`；幂等先于乐观锁）；schema v3 新增 `idempotency_keys` 表。**未做**：身份边界（网关写认证身份 / 执行体短令牌），待 owner 拍板 → 状态 adopted | transition + schema v3 | test_idempotency.py |
+| A5 / P-60 | `POST /tasks/{id}/handoff`（`{to, reason, note?}`）：仅当前负责人或主控；终态/未指派/同人 409；写 `task.handed_off`（from/to/reason/by/target_online），目标离线只带 `warnings:["target_offline"]` 不阻止；抽屉「转交」+「交接记录」区块；`taskctl handoff` | handoff | test_handoff_usage.py |
+| A6 / P-84 | 顶层 `/healthz`（存活，不触库）与 `/readyz`（就绪：`BEGIN IMMEDIATE` 探库可写 + broker + 非探针在途请求数；未就绪 503 + `{ready:false, coreReady, failing:[…]}`；`inflight_saturated` 属局部告警）；两探针免令牌；看护改为按 `/readyz` 判定（旧后端回退 `/health`），连续 3 次失败先排空预检（等 ready 且 inflight==0，`TASK_CENTER_DRAIN_TIMEOUT` 默认 20s）再重启，失败按 failing/连接错误分型留痕 | /healthz、/readyz、scripts/taskcenter_service.py | test_ops.py |
+| A7 / P-04 | risks 新增 `stale_agent`（负责人心跳超 TTL/未登记/从未心跳且任务 started/blocked 占卡；danger、`reapable:true`）与 `overdue`（`due_at` 或 `started_at+sla_hours` 过期）；只披露不自动回收；`POST /tasks/{id}/reap`（owner；在线负责人需 `force:true`；任务回 todo、负责人清空、`reap_count+1`；幂等：已回收再调 `already:true` 不重复写事件；`task.reaped` 留痕）；schema v3 新增 `tasks.reap_count`；`taskctl reap` | summary.risks、/reap | test_reap_risks.py |
+| B1 / P-26 | `redaction` 模块：事件消息与 data（递归）、评论、验收证据、任务说明、`tests.cmd` 入库前按密钥形态掩码为 `***`（PEM 私钥块/带口令 URL/JWT/sk-/gh\*_/github_pat_/xox\*-/AKIA/AIza/Bearer/password=、token=、secret=、api_key= 等），事件 data 记 `redactions` 计数；原文不落库 | 所有写事件接口 | test_redaction.py |
+| B3 / P-54 | `tasks.usage` 可选用量（schema v3）：`input_tokens / cached_input_tokens / output_tokens / reasoning_output_tokens / total_tokens`，非负整数，未知省略（不补 0），非法 422 `invalid_usage`；create / PATCH（显式 null 清空）/ progress 均可带；`summary.usage` 汇总已上报/未知任务数、每字段 sum/reported/unknown，`total_tokens` 无上报值时按 input+output 推导并标 `derived`；取消任务不进分母；抽屉用量 chips、进度上报可填 input/output tokens | tasks usage + summary.usage | test_handoff_usage.py |
+
+B2（webhook / 老化通知）仍 `open`：P-27 卡本身建议 V2 不做通知中心与声音，方向（webhook 订阅 vs 浏览器 Notification）待 owner 定。
+
+### 10.3 schema v3 迁移与配置
+
+- `SCHEMA_VERSION = 3`：`tasks.usage TEXT`（可空）、`tasks.reap_count INTEGER DEFAULT 0`、`subtasks.tests TEXT DEFAULT ''`、新表 `idempotency_keys(key, action, task_id, actor, to_status, seq, created_at)`；迁移按列是否存在幂等执行（已在本地 v2 库副本与 W3 生产库上验证）。
+- 新配置：`TASK_CENTER_READYZ_MAX_INFLIGHT`（默认 64）、`TASK_CENTER_READYZ_DB_TIMEOUT`（默认 0.35s）；版本号 2.0.0 → **2.1.0**。
+- CLI 新增：`taskctl handoff / reap / ready`；`comment --ruling`；`ac-done --test-cmd --test-exit`；`progress --usage k=v,…`；transition 系列 `--expected-version / --idempotency-key`。
+
+### 10.4 验证与部署
+
+- 后端 **66 passed**（新增 test_evidence_ruling / test_handoff_usage / test_reap_risks / test_ops / test_redaction / test_idempotency；test_api 按证据门更新；test_improvements 按目录新状态更新）；`pnpm typecheck` / `build` 通过（入口 `index-qMC-djxS.js`）。
+- 本机冒烟（SMOKE-1）：幂等重放、progress 带 usage、AC 无证据提交被 409 拦、ruling 事件、handoff 离线告警、reap 幂等、usage 汇总与 derived 全部符合预期。
+- W3 部署与公网验证见 `docs/03-W3部署与网关接入记录.md` §10；生产任务 T-001/T-002 已 `done`（事件 68~75）。
+
+### 10.5 待办
+
+- A4 剩余：身份边界（网关把认证身份写入 X-Actor 并丢弃客户端自报值，或执行体独立短令牌）——涉及网关改造，待 owner 拍板。
+- B2 方向待定；A3 口径 ① 如需切换再评估。
+- 正式流程（卡片 verified → adopted、meta/catalog.json 记 D-xx）仍未走，`process.formal_upgrade_pending = true`。
