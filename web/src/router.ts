@@ -1,7 +1,9 @@
-import { createRouter, createWebHistory } from "vue-router";
+import { createRouter, createWebHashHistory } from "vue-router";
 
+// 用 hash 路由：既能在 http://127.0.0.1:8900/ 直接访问，
+// 也能挂在 V2 网关子路径 /p/taskcenter/ 下（无服务端重写依赖）。
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHashHistory(),
   routes: [
     { path: "/", name: "tree", component: () => import("./views/TreeView.vue"), meta: { title: "任务树" } },
     { path: "/agents", name: "agents", component: () => import("./views/AgentsView.vue"), meta: { title: "执行体与事件" } },

@@ -10,12 +10,14 @@
 
 环境变量：
   TASK_CENTER_URL   默认 http://127.0.0.1:8900
-  TASK_CENTER_TOKEN 服务端开启令牌时必填
+  TASK_CENTER_TOKEN 服务端开启令牌时必填（随请求头 X-TC-Token 发送）
+  TASK_CENTER_BASIC 经 V2 公网网关访问时的网关凭据 "user:password"（Authorization: Basic）
   TASK_CTL_ACTOR    默认操作者（可被各命令的 --actor 覆盖）
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -36,7 +38,10 @@ def _request(method: str, path: str, body: dict[str, Any] | None = None, *, acto
         headers["X-Actor"] = actor
     tok = token if token is not None else os.environ.get("TASK_CENTER_TOKEN", "").strip()
     if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+        headers["X-TC-Token"] = tok
+    basic = os.environ.get("TASK_CENTER_BASIC", "").strip()
+    if basic:
+        headers["Authorization"] = "Basic " + base64.b64encode(basic.encode("utf-8")).decode("ascii")
     req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

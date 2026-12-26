@@ -85,6 +85,8 @@ accepted ──reopen(仅 owner)──▶ started
 
 ## 4. 快速开始
 
+> **生产部署（2026-12-26 起）**：服务运行在 W3 所在机器 **腾讯云 `tccloud`** 的 `C:/rhgc/task-center/`，由看护进程常驻（仅回环 `127.0.0.1:8900`），经 V2 公网网关 `/p/taskcenter/` 对外提供：`http://49.233.165.182:8000/p/taskcenter/`（或 `:8443`，需网关 Basic / 口令登录）。本机 TTT002 的 8900 开发实例已停；生产库为 `tccloud:C:/rhgc/task-center/data/taskcenter.db`。详见 `docs/03-W3部署与网关接入记录.md`。以下为本机开发/回退时使用的命令：
+
 ```bash
 cd projects/task-center
 
@@ -143,6 +145,8 @@ python -m pytest -q --basetemp="../data/_pytest_tmp"   # 27 passed
 
 ## 6. 已知限制
 
-- **单进程单 worker**：`EventBroker` 为进程内广播，多 worker 时 SSE 只会收到本进程发布的事件；接入 V2 多实例时需改为跨进程/外置通道（接入方案 §4 给出路径）。
-- **无登录体系**：看板用“当前身份”下拉模拟操作者（仅影响前端按钮可用性），后端始终强制 `X-Actor` 校验；正式接入 V2 后由网关透传身份。
+- **单进程单 worker**：`EventBroker` 为进程内广播，多 worker 时 SSE 只会收到本进程发布的事件；接入 V2 多实例时需改为跨进程/外置通道（接入方案 §4 给出路径）。当前 W3 部署为单 worker。
+- **无登录体系**：看板用“当前身份”下拉模拟操作者（仅影响前端按钮可用性），后端始终强制 `X-Actor` 校验；经 V2 网关访问时外层由网关口令/Basic 保护，网关口令会话 Cookie 对 `/p/taskcenter/` 的写接口也放行（仅该前缀）。
+- **子路径部署**：前端用 hash 路由 + 相对资源 + `appRoot()/apiRoot()` 自适应；根路径直连、Vite 5174 代理、网关 `/p/taskcenter/` 三种访问方式共用同一构建产物。经网关时的令牌头请用 `X-TC-Token`（`Authorization` 被网关占用为 Basic）。
 - 导入器对历史 `evidence.json` 的验收项采用“缺省完成”的宽容推定，进度可能高于实际，需在接入前由 W2 复核一次。
+- 任务中心与 V2 现有 hub 任务库当前**并行运行**：V2 hub 仍回写 `_runtime/plan/tasks_export.json`，任务中心尚未开启反向导出覆盖，避免双写冲突；切换为唯一事实源的步骤见 `docs/03-W3部署与网关接入记录.md` §6。

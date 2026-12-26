@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -71,13 +72,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "主线 → 里程碑 → 任务 → 验收项 四级任务树；状态机驱动的流转；"
             "执行 AI 通过 REST 实时上报，看板经 SSE 实时刷新。\n\n"
             "写操作需带 `X-Actor` 请求头（或 body.actor），取值来自已登记执行体；"
-            "若服务端配置了 `TASK_CENTER_TOKEN`，还需 `Authorization: Bearer <token>`。"
+            "若服务端配置了 `TASK_CENTER_TOKEN`，还需 `X-TC-Token: <token>`（或 `Authorization: Bearer <token>`）。"
         ),
         version=__version__,
-        docs_url="/api/docs",
+        # 自建 Swagger 页面：openapi.json 用相对地址，挂在 V2 网关 /p/taskcenter/ 子路径下也能加载
+        docs_url=None,
         openapi_url="/api/openapi.json",
         redoc_url=None,
     )
+
+    @app.get("/api/docs", include_in_schema=False)
+    async def swagger_docs() -> Any:
+        return get_swagger_ui_html(openapi_url="openapi.json", title="V2 任务中心 API 文档")
     app.state.settings = settings
     app.state.db = db
     app.state.broker = broker
@@ -124,9 +130,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         header = request.headers.get("authorization", "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
         if not supplied:
-            supplied = request.headers.get("x-hub-token", "").strip() or (token or "").strip()
+            # X-TC-Token：专用于经 V2 公网网关转发（网关只允许 Authorization: Basic，不能占用）
+            supplied = (
+                request.headers.get("x-tc-token", "").strip()
+                or request.headers.get("x-hub-token", "").strip()
+                or (token or "").strip()
+            )
         if supplied != settings.token:
-            raise HTTPException(status_code=401, detail="缺少或错误的访问令牌（Authorization: Bearer <token>）", headers={"WWW-Authenticate": "Bearer"})
+            raise HTTPException(status_code=401, detail="缺少或错误的访问令牌（X-TC-Token 或 Authorization: Bearer <token>）", headers={"WWW-Authenticate": "Bearer"})
 
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_token)])
 

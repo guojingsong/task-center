@@ -127,9 +127,9 @@ onMounted(() => {
     <el-dialog v-model="tokenOpen" title="访问令牌" width="460px" append-to-body>
       <p class="token-note">
         若服务端设置了环境变量 <code>TASK_CENTER_TOKEN</code>，请填写相同令牌；未设置时留空即可。令牌只保存在当前浏览器的 localStorage，并通过
-        <code>Authorization: Bearer</code> 请求头发送。
+        <code>X-TC-Token</code> 请求头发送。
       </p>
-      <el-input v-model="tokenInput" type="password" show-password placeholder="Bearer token（留空表示不使用）" @keyup.enter="saveToken" />
+      <el-input v-model="tokenInput" type="password" show-password placeholder="访问令牌（留空表示不使用）" @keyup.enter="saveToken" />
       <template #footer>
         <el-button @click="tokenOpen = false">取消</el-button>
         <el-button type="primary" @click="saveToken">保存并重连</el-button>

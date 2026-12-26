@@ -46,9 +46,23 @@ export function setToken(value: string): void {
   }
 }
 
+/** 应用所在根地址（无尾斜杠）：根路径为 http://host:8900，网关子路径为 http://host/p/taskcenter。 */
+export function appRoot(): string {
+  try {
+    return new URL("./", document.baseURI).toString().replace(/\/$/, "");
+  } catch {
+    return "http://127.0.0.1:8900";
+  }
+}
+
+/** 接口根地址：随部署路径自动适配（根路径 /api/v1 或 /p/taskcenter/api/v1）。 */
+export function apiRoot(): string {
+  return `${appRoot()}/api/v1`;
+}
+
 export function streamUrl(): string {
   const token = getToken();
-  return `/api/v1/stream${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  return `${apiRoot()}/stream${token ? `?token=${encodeURIComponent(token)}` : ""}`;
 }
 
 async function request<T>(method: string, path: string, options: { body?: unknown; actor?: string; headers?: Record<string, string> } = {}): Promise<T> {
@@ -56,11 +70,11 @@ async function request<T>(method: string, path: string, options: { body?: unknow
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.actor) headers["X-Actor"] = options.actor;
   const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token) headers["X-TC-Token"] = token;
 
   let res: Response;
   try {
-    res = await fetch(`/api/v1${path}`, {
+    res = await fetch(`${apiRoot()}${path}`, {
       method,
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -144,11 +158,10 @@ export const api = {
 
 /** 从扁平任务列表构造 curl 示例（用于抽屉里的“复制接口调用”）。 */
 export function curlForTransition(task: TaskNode, to: Status, actor: string, body: { note?: string; reason?: string } = {}): string {
-  const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8900";
   const token = getToken();
   const payload = JSON.stringify({ to, ...body }).replace(/"/g, '\\"');
-  const auth = token ? `-H "Authorization: Bearer ${token}" ` : "";
-  return `curl -X POST "${origin}/api/v1/tasks/${task.id}/transition" \\\n  -H "Content-Type: application/json" -H "X-Actor: ${actor}" ${auth}\\\n  -d "${payload}"`;
+  const auth = token ? `-H "X-TC-Token: ${token}" ` : "";
+  return `curl -X POST "${apiRoot()}/tasks/${task.id}/transition" \\\n  -H "Content-Type: application/json" -H "X-Actor: ${actor}" ${auth}\\\n  -d "${payload}"`;
 }
 
 export { EMPTY_DETAIL_MARK };

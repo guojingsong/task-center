@@ -3,13 +3,14 @@ import { computed } from "vue";
 import { ElMessage } from "element-plus";
 import { CopyDocument, Connection, Key, Link, Promotion } from "@element-plus/icons-vue";
 import StateTag from "../components/StateTag.vue";
+import { apiRoot, appRoot } from "../api";
 import { useTaskStore } from "../stores/task";
 
 const store = useTaskStore();
 
-const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8900";
-const baseUrl = `${origin}/api/v1`;
-const tokenNote = "若服务端设置了 TASK_CENTER_TOKEN，则所有接口追加请求头 Authorization: Bearer <token>（SSE 用 ?token=）。";
+const origin = appRoot();
+const baseUrl = apiRoot();
+const tokenNote = "若服务端设置了 TASK_CENTER_TOKEN，请求头带 X-TC-Token: <token>（或 Authorization: Bearer <token>；SSE 用 ?token=）。经 V2 网关访问时外层另需网关登录态。";
 
 const quickCurl = `BASE=${baseUrl}
 
@@ -48,7 +49,7 @@ def call(method, path, actor, body=None, token=""):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json", "X-Actor": actor}
     if token:
-        headers["Authorization"] = "Bearer " + token
+        headers["X-TC-Token"] = token
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -217,7 +218,7 @@ async function copy(text: string, label: string): Promise<void> {
       </div>
       <div class="tc-card info-card">
         <div class="info-card__icon"><el-icon><Key /></el-icon></div>
-        <div><span class="info-card__label">访问令牌（可选）</span><code class="info-card__value">Authorization: Bearer &lt;token&gt;</code><span class="info-card__hint">服务端未设 TASK_CENTER_TOKEN 时免令牌</span></div>
+        <div><span class="info-card__label">访问令牌（可选）</span><code class="info-card__value">X-TC-Token: &lt;token&gt;</code><span class="info-card__hint">服务端未设 TASK_CENTER_TOKEN 时免令牌；也兼容 Authorization: Bearer</span></div>
       </div>
       <div class="tc-card info-card">
         <div class="info-card__icon"><el-icon><Connection /></el-icon></div>
@@ -361,7 +362,7 @@ async function copy(text: string, label: string): Promise<void> {
             <button class="copy-btn" @click="copy(sseSnippet, 'SSE 示例')"><el-icon><CopyDocument /></el-icon>复制</button>
           </div>
           <pre class="code-block code-block--sm"><code>{{ sseSnippet }}</code></pre>
-          <p class="panel__note">前端：<code>new EventSource('/api/v1/stream')</code>；服务端每 15 秒发 <code>: ping</code> 保持连接。EventSource 失败时前端自动 6 秒轮询 <code>/events?after_seq=</code>，恢复后切回 SSE。</p>
+          <p class="panel__note">前端：<code>new EventSource(baseUrl + '/stream')</code>（随部署路径自动适配根路径或 /p/taskcenter 前缀）；服务端每 15 秒发 <code>: ping</code> 保持连接。EventSource 失败时前端自动 6 秒轮询 <code>/events?after_seq=</code>，恢复后切回 SSE。</p>
         </section>
       </aside>
     </div>
