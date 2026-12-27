@@ -5,6 +5,7 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
+from taskcenter import __version__
 from taskcenter.app import create_app
 from taskcenter.config import Settings
 
@@ -13,7 +14,7 @@ def test_healthz_and_readyz_ok(client):
     r = client.get("/healthz")
     assert r.status_code == 200
     b = r.json()
-    assert b["ok"] is True and b["live"] is True and b["version"] == "2.2.0"
+    assert b["ok"] is True and b["live"] is True and b["version"] == __version__
     assert b["pid"] and b["uptime_s"] >= 0
 
     r = client.get("/readyz")

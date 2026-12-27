@@ -11,6 +11,14 @@ DEFAULT_DB = PROJECT_ROOT / "data" / "taskcenter.db"
 WEB_DIST = PROJECT_ROOT / "web" / "dist"
 
 
+def _default_runtime_dir() -> Path:
+    """托管提示词落盘目录：源码仓部署用仓库根/_runtime；独立部署（如 W3 C:/rhgc/task-center）用部署目录/_runtime。"""
+    repo_runtime = PROJECT_ROOT.parent.parent / "_runtime"
+    if repo_runtime.is_dir():
+        return repo_runtime
+    return PROJECT_ROOT / "_runtime"
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: str = str(DEFAULT_DB)
@@ -89,5 +97,5 @@ class Settings:
             hub_sync_actor=_hub_str("TASK_CENTER_HUB_ACTOR", "actor", "W1") or "W1",
             hub_sync_interval=max(0.0, _hub_float("TASK_CENTER_HUB_SYNC_INTERVAL", "interval_s", 0.0)),
             runtime_dir=(os.environ.get("TASK_CENTER_RUNTIME_DIR", "").strip()
-                         or str(PROJECT_ROOT.parent.parent / "_runtime")),
+                         or str(_default_runtime_dir())),
         )
