@@ -1,5 +1,7 @@
 # 任务中心（Task Center）— V2 独立子项目
 
+> v2.3.0 新增「执行体规则」页：管理 TTT / 移动云电脑 / 腾讯云 3 台机器与 W1~W3、M1~M6 共 9 个槽位的特点职责、共享目录、盘符映射、SSH / 外网 / GitHub 设定；按设定生成提示词并写入 `_runtime/plan/executor-prompts/<槽位>.md` 与 `executor-rules.json`（接口 `/api/v1/executors*`，写操作仅主控 / Owner）。
+
 > 位置：`projects/task-center/`（云匠矩阵 V2.0 仓库内）
 > 版本：2.0.0 ｜ 状态：开发完成，待验收；验收通过后按 `docs/02-验收清单与接入方案.md` 接入 V2
 > 边界：本项目的开发过程不修改 V2 任何现有文件，只**只读**导入 `_runtime/` 下的任务快照。
@@ -31,6 +33,7 @@ projects/task-center/
 │  │  ├─ broker.py    进程内 SSE 广播（asyncio.Queue，慢消费者丢最旧）
 │  │  ├─ service.py   领域服务：唯一写入口，所有变更落事件并发布
 │  │  ├─ importer.py  只读导入 V2 快照（tasks_export/roster/deliveries/evidence）
+│  │  ├─ executors.py 执行体规则管理：3 机器 + 9 槽位设定、提示词合成与托管写入
 │  │  ├─ seed.py      默认执行体 W1/W2/W3/mavis-1~6/owner 与空库起步主线
 │  │  ├─ schemas.py   Pydantic v2 请求体
 │  │  ├─ app.py       FastAPI 路由、鉴权、SSE、静态托管、Swagger

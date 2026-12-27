@@ -22,7 +22,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, domain as D, hub_sync as H, improvements as I, service as S
+from . import __version__, domain as D, executors as X, hub_sync as H, improvements as I, service as S
 from .broker import EventBroker
 from .config import Settings
 from .db import Database
@@ -31,17 +31,21 @@ from .schemas import (
     CommentBody,
     HandoffBody,
     HeartbeatBody,
+    GlobalRulesBody,
     HubSyncBody,
     ImprovementTaskBody,
+    MachinePatch,
     MainlineCreate,
     MainlinePatch,
     MilestoneCreate,
     MilestonePatch,
     ProgressBody,
+    PromptWriteBody,
     ReapBody,
     SubtaskCreate,
     SubtaskDone,
     SubtaskPatch,
+    SlotPatch,
     SubtaskReopen,
     TaskCreate,
     TaskPatch,
@@ -68,6 +72,7 @@ def _actor(request: Request, body_actor: str | None) -> str | None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = Database(settings.db_path)
+    X.ensure_seed(db)
     broker = EventBroker(capacity=settings.sse_capacity)
     # 导入器或上一次进程写入的事件不会经过本进程 publish；
     # 启动时把游标对齐到库内最大 seq，保证 hello 事件与增量轮询口径一致。
@@ -581,6 +586,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/agents/{agent_id}/work", summary="执行体自助取活：当前 / 就绪 / 等待依赖")
     async def agent_work(agent_id: str) -> dict[str, Any]:
         return S.get_agent_work(db, agent_id, settings)
+
+    # ------------------------------ 执行体规则管理（3 台机器 + 9 个槽位） ------------------------------
+    def _require_owner_actor(request: Request, body_actor: str | None, what: str) -> str:
+        actor_id = _actor(request, body_actor)
+        with db.read() as conn:
+            actor = S._require_actor(conn, actor_id)
+        S._require_owner(actor, what)
+        return actor_id
+
+    @router.get("/executors", summary="执行体规则：3 台机器 + 9 个槽位设定、全局红线与提示词预览状态")
+    async def executors_all() -> dict[str, Any]:
+        return X.get_all(db, settings)
+
+    @router.patch("/executors/machines/{machine_id}", summary="更新机器设定（路径 / 盘符 / 共享目录 / SSH / 外网 / GitHub 等；仅主控 / Owner）")
+    async def executors_patch_machine(machine_id: str, request: Request, body: MachinePatch) -> dict[str, Any]:
+        patch = body.model_dump(exclude_unset=True)
+        actor_id = _require_owner_actor(request, patch.pop("actor", None), "维护执行体机器设定")
+        return X.update_machine(db, actor_id, machine_id, patch)
+
+    @router.patch("/executors/slots/{slot_id}", summary="更新槽位设定（名称 / 机器 / 调度节拍 / 职责 / 特点 / 提示词路径；仅主控 / Owner）")
+    async def executors_patch_slot(slot_id: str, request: Request, body: SlotPatch) -> dict[str, Any]:
+        patch = body.model_dump(exclude_unset=True)
+        actor_id = _require_owner_actor(request, patch.pop("actor", None), "维护执行体槽位设定")
+        return X.update_slot(db, actor_id, slot_id, patch)
+
+    @router.put("/executors/global", summary="更新全局红线（写入所有槽位提示词；仅主控 / Owner）")
+    async def executors_put_global(request: Request, body: GlobalRulesBody) -> dict[str, Any]:
+        actor_id = _require_owner_actor(request, body.actor, "维护执行体全局红线")
+        return X.set_global(db, actor_id, body.rules)
+
+    @router.get("/executors/slots/{slot_id}/prompt", summary="预览按当前设定合成的槽位提示词（含与已托管版本的差异标记）")
+    async def executors_prompt_preview(slot_id: str) -> dict[str, Any]:
+        return X.prompt_preview(db, slot_id, settings)
+
+    @router.post("/executors/slots/{slot_id}/prompt/write", summary="写入托管提示词：落库 + 写 _runtime/plan/executor-prompts/<槽位>.md + 刷新 executor-rules.json（仅主控 / Owner）")
+    async def executors_prompt_write(slot_id: str, request: Request, body: PromptWriteBody | None = None) -> dict[str, Any]:
+        payload = body.model_dump() if body else {}
+        actor_id = _require_owner_actor(request, payload.get("actor"), "写入托管提示词")
+        return X.write_prompt(db, actor_id, slot_id, settings, text=payload.get("text"))
 
     app.include_router(router)
 

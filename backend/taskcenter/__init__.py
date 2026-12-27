@@ -9,7 +9,8 @@
   app      —— FastAPI 路由与静态资源托管
   importer —— 从 V2 现有快照导入（只读）
   redaction —— 敏感信息脱敏（P-26 / B1）
+  executors —— 执行体规则管理（3 机器 + 9 槽位设定、提示词生成与托管写入）
   cli      —— 供执行 AI 使用的命令行客户端 taskctl
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"

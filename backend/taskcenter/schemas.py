@@ -191,3 +191,53 @@ class HeartbeatBody(_Body):
     current_task_id: str | None = None
     note: str | None = None
     actor: str | None = None
+
+
+class MachinePatch(_Body):
+    """执行体规则管理：机器设定局部更新（仅主控 / Owner）。"""
+
+    code: str | None = None
+    name: str | None = None
+    role: str | None = None
+    os: str | None = None
+    python_path: str | None = None
+    repo_path: str | None = None
+    shared_dir: str | None = None
+    drive_map: str | None = None
+    ssh_access: str | None = None
+    public_net: str | None = None
+    github_use: str | None = None
+    scheduler_note: str | None = None
+    notes: str | None = None
+    actor: str | None = None
+
+
+class SlotPatch(_Body):
+    """执行体规则管理：槽位设定局部更新（仅主控 / Owner）。"""
+
+    agent_id: str | None = None
+    name: str | None = None
+    machine_id: str | None = None
+    kind: str | None = None
+    scheduler: str | None = None
+    trigger_text: str | None = None
+    title: str | None = None
+    duties: str | None = None
+    traits: str | None = None
+    prompt_source: str | None = None
+    prompt_file: str | None = None
+    actor: str | None = None
+
+
+class GlobalRulesBody(_Body):
+    """执行体规则管理：全局红线文本（仅主控 / Owner）。"""
+
+    rules: str = ""
+    actor: str | None = None
+
+
+class PromptWriteBody(_Body):
+    """执行体规则管理：写入托管提示词（text 省略则按当前设定重新合成）。"""
+
+    text: str | None = None
+    actor: str | None = None

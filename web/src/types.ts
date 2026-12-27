@@ -428,3 +428,85 @@ export interface ImprovementTaskResult {
   task: TaskNode;
   improvement: ImprovementItem;
 }
+
+
+/* ---------------- 执行体规则管理 ---------------- */
+export interface ExecutorMachine {
+  id: string;
+  code: string;
+  name: string;
+  role: string;
+  os: string;
+  python_path: string;
+  repo_path: string;
+  shared_dir: string;
+  drive_map: string;
+  ssh_access: string;
+  public_net: string;
+  github_use: string;
+  scheduler_note: string;
+  notes: string;
+  sort_order: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ExecutorSlot {
+  id: string;
+  agent_id: string;
+  name: string;
+  machine_id: string;
+  machine_name: string;
+  kind: string;
+  kind_label: string;
+  scheduler: string;
+  trigger_text: string;
+  title: string;
+  duties: string;
+  traits: string;
+  prompt_source: string;
+  prompt_file: string;
+  managed_prompt: string;
+  generated_prompt: string;
+  prompt_dirty: boolean;
+  sort_order: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ExecutorGlobal {
+  rules: string;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ExecutorsResponse {
+  generated_at: string;
+  runtime: { dir: string; available: boolean; prompt_dir: string; snapshot: string };
+  global: ExecutorGlobal;
+  machines: ExecutorMachine[];
+  slots: ExecutorSlot[];
+  meta: { kinds: { value: string; label: string }[]; machine_ids: string[] };
+}
+
+export interface ExecutorPromptPreview {
+  slot_id: string;
+  text: string;
+  managed_prompt: string;
+  dirty: boolean;
+  prompt_file: string;
+  prompt_path: string;
+  file_exists: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ExecutorPromptWriteResult {
+  slot_id: string;
+  text: string;
+  prompt_file: string;
+  file_written: boolean;
+  warning: string;
+  updated_at: string;
+  updated_by: string;
+}

@@ -3,6 +3,9 @@ import type {
   Agent,
   AgentsResponse,
   ApiErrorShape,
+  ExecutorPromptPreview,
+  ExecutorPromptWriteResult,
+  ExecutorsResponse,
   ImprovementTaskResult,
   ImprovementsResponse,
   Meta,
@@ -168,6 +171,18 @@ export const api = {
     request<TaskDetail>("POST", `/subtasks/${encodeURIComponent(subtaskId)}/reopen`, { actor, body }),
 
   registerAgent: (actor: string, body: Record<string, unknown>) => request<Agent>("POST", "/agents", { actor, body }),
+
+  /* ---- 执行体规则管理 ---- */
+  fetchExecutors: () => request<ExecutorsResponse>("GET", "/executors"),
+  updateExecutorMachine: (actor: string, id: string, body: Record<string, unknown>) =>
+    request<any>("PATCH", `/executors/machines/${encodeURIComponent(id)}`, { actor, body }),
+  updateExecutorSlot: (actor: string, id: string, body: Record<string, unknown>) =>
+    request<any>("PATCH", `/executors/slots/${encodeURIComponent(id)}`, { actor, body }),
+  updateExecutorGlobal: (actor: string, rules: string) =>
+    request<{ rules: string; updated_at: string; updated_by: string }>("PUT", "/executors/global", { actor, body: { rules } }),
+  fetchExecutorPrompt: (id: string) => request<ExecutorPromptPreview>("GET", `/executors/slots/${encodeURIComponent(id)}/prompt`),
+  writeExecutorPrompt: (actor: string, id: string, text?: string) =>
+    request<ExecutorPromptWriteResult>("POST", `/executors/slots/${encodeURIComponent(id)}/prompt/write`, { actor, body: text === undefined ? {} : { text } }),
   heartbeat: (actor: string, agentId: string, body: Record<string, unknown>) =>
     request<Agent>("POST", `/agents/${encodeURIComponent(agentId)}/heartbeat`, { actor, body }),
 };

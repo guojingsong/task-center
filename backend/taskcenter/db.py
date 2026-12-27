@@ -13,7 +13,7 @@ from typing import Iterator
 
 from . import domain as D
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -162,6 +162,45 @@ CREATE TABLE IF NOT EXISTS hub_seen_acceptances (
     hub_acceptance_id INTEGER PRIMARY KEY,
     task_id           TEXT,
     synced_at         TEXT NOT NULL
+);
+
+-- 执行体规则管理（schema v5）：3 台机器 + 9 个槽位的设定、托管提示词
+CREATE TABLE IF NOT EXISTS executor_machines (
+    id             TEXT PRIMARY KEY,
+    code           TEXT NOT NULL DEFAULT '',
+    name           TEXT NOT NULL,
+    role           TEXT NOT NULL DEFAULT '',
+    os             TEXT NOT NULL DEFAULT '',
+    python_path    TEXT NOT NULL DEFAULT '',
+    repo_path      TEXT NOT NULL DEFAULT '',
+    shared_dir     TEXT NOT NULL DEFAULT '',
+    drive_map      TEXT NOT NULL DEFAULT '',
+    ssh_access     TEXT NOT NULL DEFAULT '',
+    public_net     TEXT NOT NULL DEFAULT '',
+    github_use     TEXT NOT NULL DEFAULT '',
+    scheduler_note TEXT NOT NULL DEFAULT '',
+    notes          TEXT NOT NULL DEFAULT '',
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL DEFAULT '',
+    updated_by     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS executor_slots (
+    id             TEXT PRIMARY KEY,
+    agent_id       TEXT NOT NULL DEFAULT '',
+    name           TEXT NOT NULL,
+    machine_id     TEXT NOT NULL,
+    kind           TEXT NOT NULL DEFAULT 'workbuddy',
+    scheduler      TEXT NOT NULL DEFAULT '',
+    trigger_text   TEXT NOT NULL DEFAULT '',
+    title          TEXT NOT NULL DEFAULT '',
+    duties         TEXT NOT NULL DEFAULT '',
+    traits         TEXT NOT NULL DEFAULT '',
+    prompt_source  TEXT NOT NULL DEFAULT '',
+    prompt_file    TEXT NOT NULL DEFAULT '',
+    managed_prompt TEXT NOT NULL DEFAULT '',
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL DEFAULT '',
+    updated_by     TEXT NOT NULL DEFAULT ''
 );
 """
 

@@ -33,6 +33,8 @@ class Settings:
     hub_sync_basic: str = ""
     hub_sync_actor: str = "W1"
     hub_sync_interval: float = 0.0
+    # 执行体规则管理：托管提示词写入的 _runtime 目录（默认仓库根/_runtime；W3 等无共享盘部署可置空或指到可写目录）
+    runtime_dir: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -86,4 +88,6 @@ class Settings:
             hub_sync_basic=_hub_str("TASK_CENTER_HUB_BASIC", "basic"),
             hub_sync_actor=_hub_str("TASK_CENTER_HUB_ACTOR", "actor", "W1") or "W1",
             hub_sync_interval=max(0.0, _hub_float("TASK_CENTER_HUB_SYNC_INTERVAL", "interval_s", 0.0)),
+            runtime_dir=(os.environ.get("TASK_CENTER_RUNTIME_DIR", "").strip()
+                         or str(PROJECT_ROOT.parent.parent / "_runtime")),
         )
