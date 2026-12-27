@@ -439,6 +439,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp.set_defaults(fn=_improve_task)
 
+    sp = add("sync-hub", "V2 中枢对齐：默认触发一次双向同步（拉取中枢任务/状态/事件/验收 + 回写本地新建/修改）；--status 只看状态")
+    sp.add_argument("--status", action="store_true", help="只查看对齐状态与上次同步摘要")
+    sp.add_argument("--actor", help="触发身份（需 owner，默认 TASK_CTL_ACTOR）")
+    sp.add_argument("--json", action="store_true")
+
+    def _sync_hub(a: argparse.Namespace) -> None:
+        if a.status:
+            data = _request("GET", "/api/v1/hub/sync", base=a.url, token=a.token)
+            if a.json:
+                _emit(data)
+                return
+            print(f"V2 中枢对齐：{'已配置' if data.get('configured') else '未配置'}  {data.get('hub_url') or '—'}  身份 {data.get('actor')}  周期 {data.get('interval_s')}s  鉴权 {data.get('auth_mode')}")
+            print(f"  任务 {data.get('tasks')} 条 ｜ 已对齐链接 {data.get('links')} ｜ 未链接 {data.get('unlinked_tasks')} ｜ 导入基线 {data.get('v2_import_at') or '—'}")
+            last = data.get("last_sync") or {}
+            if last:
+                pulled, pushed = last.get("pulled") or {}, last.get("pushed") or {}
+                print(f"  上次同步 {last.get('synced_at')}：拉取 新建 {pulled.get('created', 0)} / 更新 {pulled.get('updated', 0)} / 事件 {pulled.get('events', 0)} / 验收 {pulled.get('acceptances', 0)}；推送 新建 {pushed.get('created', 0)} / 更新 {pushed.get('updated', 0)}；告警 {len(last.get('warnings') or [])}")
+            return
+        data = _request("POST", "/api/v1/hub/sync", {}, actor=_actor(a), base=a.url, token=a.token)
+        if a.json:
+            _emit(data)
+            return
+        pulled, pushed = data.get("pulled") or {}, data.get("pushed") or {}
+        print(f"V2 中枢对齐完成（{data.get('synced_at')}）｜中枢 {data.get('hub_tasks')} 条 · 本地 {data.get('local_tasks')} 条 · 链接 {data.get('links')}")
+        print(f"  拉取：新建 {pulled.get('created', 0)}（{', '.join(pulled.get('created_keys') or []) or '—'}）；更新 {pulled.get('updated', 0)}；事件 {pulled.get('events', 0)}；验收 {pulled.get('acceptances', 0)}")
+        print(f"  推送：新建 {pushed.get('created', 0)}；更新 {pushed.get('updated', 0)}（{', '.join(pushed.get('keys') or []) or '—'}）")
+        for w in (data.get("warnings") or [])[:8]:
+            print(f"  ⚠ {w.get('key')} {w.get('action')}: {w.get('error')} {w.get('message') or ''}")
+
+    sp.set_defaults(fn=_sync_hub)
+
     sp = add("agents", "执行体列表")
     sp.set_defaults(fn=lambda a: _emit(_request("GET", "/api/v1/agents", base=a.url, token=a.token)))
 

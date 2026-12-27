@@ -124,6 +124,8 @@ EVENT_LABELS: dict[str, str] = {
     "task.ruling": "裁定（Ruling）",
     "task.handed_off": "控制权转移",
     "task.reaped": "显式回收",
+    "task.synced": "中枢同步",
+    "task.acceptance": "验收记录（V2 中枢）",
     "task.priority": "优先级",
     "subtask.created": "新增验收项",
     "subtask.updated": "更新验收项",

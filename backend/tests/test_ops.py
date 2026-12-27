@@ -13,7 +13,7 @@ def test_healthz_and_readyz_ok(client):
     r = client.get("/healthz")
     assert r.status_code == 200
     b = r.json()
-    assert b["ok"] is True and b["live"] is True and b["version"] == "2.1.0"
+    assert b["ok"] is True and b["live"] is True and b["version"] == "2.2.0"
     assert b["pid"] and b["uptime_s"] >= 0
 
     r = client.get("/readyz")

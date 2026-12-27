@@ -12,4 +12,4 @@
   cli      —— 供执行 AI 使用的命令行客户端 taskctl
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

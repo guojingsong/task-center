@@ -341,3 +341,60 @@ B2（webhook / 老化通知）仍 `open`：P-27 卡本身建议 V2 不做通知�
 - A4 剩余：身份边界（网关把认证身份写入 X-Actor 并丢弃客户端自报值，或执行体独立短令牌）——涉及网关改造，待 owner 拍板。
 - B2 方向待定；A3 口径 ① 如需切换再评估。
 - 正式流程（卡片 verified → adopted、meta/catalog.json 记 D-xx）仍未走，`process.formal_upgrade_pending = true`。
+
+## 11. V2 任务中枢对齐：hub sync 双向增量同步（2026-12-27 10:30 更新，版本 2.2.0）
+
+### 11.1 背景与口径
+
+此前任务中心与 V2 任务中枢（`hub_gateway /api/v1/*`，W3 `C:/rhgc/hub/tasks/tasks.db`，**schema v2**：20 条任务 / 74 事件 / 6 验收记录）**并行运行**，两套数据各自演化（任务中心 21 条：14 条导入 + T-001~T-007 改进点任务；中枢 20 条含 6 条历史补录）。本轮按 owner 拍板的「数据对齐中枢」落地 **hub sync**：
+
+- **V2 任务中枢是 V2 执行线的运行态权威**；任务中心保留主线/里程碑/验收项/改进点等增强视图，通过双向增量同步与中枢保持同一份数据。
+- 枢纽 → 任务中心（拉取 `GET /api/v1/export`，`X-Hub-Token` 或 Basic）：新任务本地建档（`source=v2-sync`）、中枢较新则回填字段并记 `task.synced`、中枢事件按 `hub_event_id` 幂等导入、验收记录写 `task.acceptance`。
+- 任务中心 → 中枢（`POST/PATCH /api/v1/tasks`，`key=任务编号`，`X-Actor=hub_sync_actor`）：本地新建建档（`batch=taskcenter`、`meta.taskcenter` 标来源）；本地较新则只把**差异字段** PATCH 给中枢并带上次见过的 hub version 做乐观锁。改进点任务 **T-001~T-007** 由此进入中枢。
+- 冲突与拒绝：比较两侧 `updated_at`（秒级，容差 1s）；本地新则推送；中枢新则回拉；推送被拒（`version_conflict`、中枢状态机不允许如 accepted→started 重开等）→ **以中枢为准**回拉并记 warning。
+- 防回声：推送后取该任务中枢最大事件 id 记录为回声窗口（`hub_links.echo_ranges`），窗口内中枢事件只登记 seen、不回灌本地时间线，避免本地流转在时间线上出现中枢回声重复条目。中枢写验收记录附带的 note 事件（`meta.acceptance_id`）也跳过（由 `task.acceptance` 表达）。
+
+### 11.2 字段映射（wire）
+
+| 任务中心 | V2 中枢（schema v2） | 说明 |
+|---|---|---|
+| `id` | `key` | 1:1（任务编号即中枢 key，如 `T-001`、`M1-03`） |
+| `title` | `title` | 截断 200 字（与中枢上限一致） |
+| `description` | `spec` | 截断 4000 字 |
+| `status` | `status` | 同 8 状态；本地状态机是中枢允许集的子集（例外：owner 重开 accepted→started 会被中枢拒绝，以中枢为准） |
+| `assignee` | `owner` | 空串 ↔ null |
+| `reviewer` | `reviewer` | 同上 |
+| `priority` | `priority` | 中枢 1..5 ↔ 本地 P0..P3：中枢 1→P1、2→P2、3→P3、4/5→P3、0→P0；本地 P0→1、P1→1、P2→2、P3→3（**P0 在中枢侧记为 1，属有损**） |
+| `due_at` | `due` | 截断 32 字 |
+| `tags` | `tags` | 列表 ↔ 逗号串（≤200 字） |
+| `write_scope` / `depends_on` | 同名字段 | 列表 ↔ 列表 |
+| `base_commit` | `base_commit` | 截断 64 字 |
+| 里程碑/主线/验收项/usage/reap_count | — | 任务中心独有（不动中枢） |
+| — | `batch / slot / round / meta` | 新建时：`batch=taskcenter`，`meta.taskcenter={id, category, milestone_id, source, created_by, sync_version}` |
+| 中枢 `acceptances` | `task.acceptance` 事件 | 验收记录 `{id, reviewer, verdict, summary, patch_sha256, manifest_sha256, meta}` 单向导入（验收结论权威在中枢/复核，任务中心不回写） |
+
+### 11.3 状态表（schema v4）与配置
+
+- `SCHEMA_VERSION = 4`，新增表：`hub_links(task_id PK, hub_id, hub_version, hub_updated_at, pushed_version, echo_ranges, last_sync_at)`、`hub_seen_events(hub_event_id PK, task_id, synced_at)`、`hub_seen_acceptances(hub_acceptance_id PK, task_id, synced_at)`；上次同步摘要存 `meta['hub_sync_last']`。全部为新增表/列（对 v3 库自动 `CREATE IF NOT EXISTS`，无需手工迁移）。
+- 配置（env 优先，其次 `data/hub_sync.json`，文件含令牌不入库）：`TASK_CENTER_HUB_URL`（如 `http://127.0.0.1:8000`）、`TASK_CENTER_HUB_TOKEN`（`X-Hub-Token`，W3 用 ingest 令牌）、`TASK_CENTER_HUB_BASIC`（可选 `user:pass`）、`TASK_CENTER_HUB_ACTOR`（默认 `W1`）、`TASK_CENTER_HUB_SYNC_INTERVAL`（默认 0=不周期；W3 设 300s）。`data/hub_sync.json` 键：`url / token / basic / actor / interval_s`。
+- 触发：① 应用内后台循环（`interval_s`>0，启动后每 300s）；② 写操作成功后 1.5s 防抖触发（`POST/PATCH/PUT/DELETE` 且 2xx，排除 `/hub/sync` 自身）；③ 手动 `POST /api/v1/hub/sync`（仅 owner）与 `taskctl sync-hub`；④ `GET /api/v1/hub/sync` 看状态（不暴露令牌）。
+- 事件标签：`task.synced`（中枢同步，状态变化时带 from/to，抽屉显示状态胶囊）、`task.acceptance`（验收记录（V2 中枢））。已落 `domain.EVENT_LABELS`、`docs`、接口指南页与抽屉颜色。
+- CLI：`taskctl sync-hub [--status] [--actor] [--json]`。
+- 旧导入基线：`meta['v2_import_at']`（13:51 导入时刻）之前的中枢事件视为已导入（只登记 seen 不重复写），之后的事件才导入；首次创建的中枢新任务不受基线限制（全量导入其历史事件）。
+- 边界/限制：中枢 export 事件上限 5000（`limit_events`，当前 74 条远低于上限）；`P0` 有损；任务中心独有的验收项/证据/usage 不回写中枢；若推送后取回声水位失败（网络抖动），该次回声事件可能在下轮被当作新事件导入一次（罕见，已在文档注明）；单进程单 worker。
+
+### 11.4 首次生产对齐结果（2026-12-27 10:31，W3）
+
+- 对齐前：中枢 20 条（含 M1-01/M1-02/M2-01/M2-02/M3-01/M3-02 六条历史补录），任务中心 21 条（14 导入 + T-001~T-007 改进点任务）。
+- 第一次 `POST /api/v1/hub/sync`（actor W1）：`pulled.created=6`（M1-01、M1-02、M2-01、M2-02、M3-01、M3-02，`source=v2-sync`）、`pulled.updated=8`（M2-04、M3-03、M4-01、M5-01、M6-01、W2-REV-M1/2/3-01：回填 reviewer/base_commit/tags 等 + `task.synced`）、`pulled.events=29`、`pulled.acceptances=6`；`pushed.created=7`（T-001~T-007，中枢 `batch=taskcenter`）；`warnings=[]`；`local_tasks=27, hub_tasks=27, links=27`。
+- 第二次同步：`pulled` 全 0、`pushed` 全 0（幂等）；T-001 本地时间线未出现中枢回声条目。
+- 双端摘要一致：`total 27`（todo 5 / started 3 / blocked 1 / review 2 / done 15 / cancelled 1）；中枢 `T-001` 为 `done`、`priority 1`、`batch taskcenter`、`tags improvement,A3`、`meta.taskcenter` 完整。
+- 改进点页：`linked` 2→7（A3→T-001、A4→T-003、A5→T-004、A6→T-005、A7→T-006、B1→T-007、B3→T-002；T-001/T-002 done，其余 todo）。
+- 只读干跑（临时空库 + 真实中枢）：20 任务 / 74 事件 / 6 验收全量拉取、0 推送、0 告警，二次幂等。
+- 测试：新增 `backend/tests/test_hub_sync.py` 6 项（拉取建档与字段映射/事件与验收去重/基线跳过/回声抑制、本地新建与差异推送、拒绝与版本冲突以中枢为准、接口权限与状态、未配置 409、`hub_sync.json` 读取与 env 覆盖）；全量 **72 passed**。前端 `pnpm typecheck` / `build` 通过（入口 `index-BWIappbx.js`）。
+
+### 11.5 回退
+
+- 代码回退：回退本模块相关提交并重启后端（`hub_links` 等表可保留，旧版代码不读它们，无副作用）。
+- 中枢侧：本轮向中枢写入了 `T-001~T-007` 7 条 `batch=taskcenter` 的任务；如需撤销可在中枢逐条 `cancelled` 或保留（与任务中心继续对齐时可保留）；中枢原有 20 条仅被 PATCH 更新过的字段保持为写入值，未提供批量回滚工具（可依据 `task_events` 流水人工回滚）。
+- 其它细节、部署记录与公网验证见 `docs/03-W3部署与网关接入记录.md` §11。

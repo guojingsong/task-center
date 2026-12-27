@@ -13,7 +13,7 @@ from typing import Iterator
 
 from . import domain as D
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -142,6 +142,27 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_idem_task ON idempotency_keys(task_id);
+
+-- V2 任务中枢对齐（hub sync，schema v4）：任务链接状态 + 中枢事件 / 验收记录去重
+CREATE TABLE IF NOT EXISTS hub_links (
+    task_id        TEXT PRIMARY KEY,
+    hub_id         INTEGER,
+    hub_version    INTEGER,
+    hub_updated_at TEXT,
+    pushed_version INTEGER NOT NULL DEFAULT 0,
+    echo_ranges    TEXT NOT NULL DEFAULT '[]',
+    last_sync_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hub_seen_events (
+    hub_event_id INTEGER PRIMARY KEY,
+    task_id      TEXT,
+    synced_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hub_seen_acceptances (
+    hub_acceptance_id INTEGER PRIMARY KEY,
+    task_id           TEXT,
+    synced_at         TEXT NOT NULL
+);
 """
 
 
@@ -185,6 +206,9 @@ class Database:
         sub_cols = {r["name"] for r in conn.execute("PRAGMA table_info(subtasks)").fetchall()}
         if "tests" not in sub_cols:
             conn.execute("ALTER TABLE subtasks ADD COLUMN tests TEXT NOT NULL DEFAULT ''")
+        link_cols = {r["name"] for r in conn.execute("PRAGMA table_info(hub_links)").fetchall()}
+        if link_cols and "echo_ranges" not in link_cols:
+            conn.execute("ALTER TABLE hub_links ADD COLUMN echo_ranges TEXT NOT NULL DEFAULT '[]'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)")
 
     def connect(self) -> sqlite3.Connection:

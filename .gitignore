@@ -14,3 +14,6 @@ __pycache__/
 # 截图脚本与部署临时物（不入库）
 /_shots/
 /_deploy/
+
+# V2 中枢同步配置（含令牌，按 machine 放置不入库）
+data/hub_sync.json

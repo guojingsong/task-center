@@ -108,6 +108,8 @@ function eventColor(ev: TaskEvent): string {
   if (ev.type === "task.handed_off") return "#0ea5e9";
   if (ev.type === "task.ruling") return "#7c3aed";
   if (ev.type === "task.reaped") return "#dc2626";
+  if (ev.type === "task.synced") return "#0d9488";
+  if (ev.type === "task.acceptance") return "#0891b2";
   if (ev.type === "task.comment") return "#64748b";
   return "#94a3b8";
 }
@@ -606,7 +608,7 @@ function openTask(id: string): void {
                 <span class="tl-item__seq">#{{ ev.seq }}</span>
               </div>
               <div class="tl-item__msg">
-                <span v-if="ev.type === 'task.transitioned' && ev.from_status && ev.to_status" class="tl-state">
+                <span v-if="['task.transitioned', 'task.synced'].includes(ev.type) && ev.from_status && ev.to_status" class="tl-state">
                   {{ statusLabel(ev.from_status) }} → {{ statusLabel(ev.to_status) }}
                 </span>
                 {{ ev.message }}

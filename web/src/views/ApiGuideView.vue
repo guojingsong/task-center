@@ -110,6 +110,7 @@ const endpointGroups: { name: string; rows: EndpointRow[] }[] = [
       { method: "GET", path: "/next", desc: "下一任务：确定性排序（优先级→依赖数→编号）+ 候选清单 + 并行资格 parallel / scope_conflicts；可带 ?agent=", perm: "读" },
       { method: "GET", path: "/improvements", desc: "AI 知识改进点：10 条（优先 A1~A7 + 低优先 B1~B3）及采纳状态、引用模式卡、关联任务；支持 status/group/q", perm: "读" },
       { method: "GET", path: "/improvements/{id}", desc: "单个改进点：卡片元信息（状态/主题/V2 落点/主参照/状态说明）+ 关联任务", perm: "读" },
+      { method: "GET", path: "/hub/sync", desc: "V2 任务中枢对齐状态：是否配置（不暴露令牌）、对齐链接数/未链接任务数、上次同步摘要（v2.2.0）", perm: "读" },
       { method: "GET", path: "/stream", desc: "SSE 实时事件流（hello + task_event + 15s 心跳；有界队列溢出下发 event: overflow 并断开；Last-Event-ID 有界回放）", perm: "读（?token=）" },
     ],
   },
@@ -124,6 +125,7 @@ const endpointGroups: { name: string; rows: EndpointRow[] }[] = [
       { method: "POST", path: "/tasks/{id}/comment", desc: "追加评论 {message, kind?}；kind=comment 普通评论、kind=ruling 裁定（事件 task.ruling，P-77）", perm: "任一已登记身份" },
       { method: "POST", path: "/tasks/{id}/handoff", desc: "控制权转移 {to, reason, note?}：写 task.handed_off 事件（from→to/原因/目标可达性）；目标离线只返回 warnings:[target_offline]，不阻止；终态/未指派/同人返回 409", perm: "owner / 当前负责人" },
       { method: "POST", path: "/tasks/{id}/reap", desc: "显式回收 {reason?, force?}：释放离线负责人的占卡（任务回 todo、负责人清空、reap_count+1）；在线负责人需 force=true；幂等（重复返回 already:true）；留痕 task.reaped", perm: "owner" },
+      { method: "POST", path: "/hub/sync", desc: "立即执行 V2 任务中枢（schema v2）双向对齐：拉取中枢任务/状态/事件/验收记录（幂等去重、推送回声不回灌），回写本地新建/修改/流转（PATCH 带 hub version 乐观锁）；冲突/中枢状态机拒绝时以中枢为准并记 warning", perm: "owner" },
       { method: "POST", path: "/tasks/{id}/subtasks", desc: "新增验收项（任务进入待验收后不可增删）", perm: "owner / 负责人" },
       { method: "PATCH", path: "/subtasks/{id}", desc: "修改验收项标题 / 说明", perm: "owner / 负责人" },
       { method: "DELETE", path: "/subtasks/{id}", desc: "删除验收项", perm: "owner / 负责人" },
@@ -289,6 +291,7 @@ async function copy(text: string, label: string): Promise<void> {
             <li><b>用量口径</b>（B3 / P-54）：任务可选 <code>usage</code>（<code>input_tokens / cached_input_tokens / output_tokens / reasoning_output_tokens / total_tokens</code>，非负整数）；未上报保持 <code>null</code>（未知，不补 0）；<code>summary.usage</code> 给出已上报 / 未知任务数、每字段 sum/reported/unknown 与 <code>total_tokens.derived</code>（无 total 时按 input+output 推导）。负值 / 非法字段 422 <code>invalid_usage</code>。</li>
             <li><b>进度口径</b>：有验收项 → 进度 = 完成数 / 总数；无验收项 → 由执行体通过 <code>/progress</code> 上报 <code>percent</code>。容器进度 = 子任务进度均值。</li>
             <li><b>幂等与并发</b>：状态机拒绝重复迁移（409 <code>invalid_transition</code> / <code>no_change</code>）；每次写操作 <code>version+1</code>，事件 <code>seq</code> 单调递增可作增量游标。</li>
+            <li><b>V2 中枢对齐（v2.2.0）</b>：任务中心与 V2 任务中枢（<code>/api/v1/*</code>，schema v2）双向增量同步——读取 <code>GET /api/v1/export</code>（<code>X-Hub-Token</code> 或 Basic）：中枢独有任务在本地新建（<code>source=v2-sync</code>）；中枢较新则回填字段并记 <code>task.synced</code>；中枢事件按 <code>hub_event_id</code> 幂等导入（旧导入基线 <code>v2_import_at</code> 前的不重复）；验收记录写 <code>task.acceptance</code>。本地新建/修改/流转以 <code>POST/PATCH /api/v1/tasks</code> 回写（<code>batch=taskcenter</code>，字段线格式对齐，PATCH 仅推差异并带 hub version）；推送回声事件按窗口跳过不回灌；冲突/中枢拒绝（如 accepted→started）以中枢为准回退。写后 1.5s 防抖触发 + 周期 <code>TASK_CENTER_HUB_SYNC_INTERVAL</code>（配置 <code>data/hub_sync.json</code> 或 <code>TASK_CENTER_HUB_URL/TOKEN</code>）；<code>taskctl sync-hub [--status]</code>。</li>
             <li><b>脱敏</b>（B1 / P-26）：事件消息与 data、评论、验收证据、任务说明、<code>tests.cmd</code> 入库前按密钥形态（<code>sk-</code>、<code>Bearer</code>、<code>password=</code>、<code>token=</code>、私钥块、JWT、带口令 URL…）掩码为 <code>***</code>，事件 data 记 <code>redactions</code> 计数；原文不落库。</li>
           </ul>
         </section>

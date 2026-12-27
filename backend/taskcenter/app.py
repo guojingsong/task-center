@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, domain as D, improvements as I, service as S
+from . import __version__, domain as D, hub_sync as H, improvements as I, service as S
 from .broker import EventBroker
 from .config import Settings
 from .db import Database
@@ -29,6 +31,7 @@ from .schemas import (
     CommentBody,
     HandoffBody,
     HeartbeatBody,
+    HubSyncBody,
     ImprovementTaskBody,
     MainlineCreate,
     MainlinePatch,
@@ -72,15 +75,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _row = _conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM events").fetchone()
         broker.last_seq = int(_row["m"] if _row else 0)
 
+    # ------------------------------ V2 中枢同步（hub sync）后台循环与写后防抖 ------------------------------
+    hub_log = logging.getLogger("taskcenter.hub_sync")
+    bg_state: dict[str, Any] = {"task": None, "timer": None}
+
+    async def _run_hub_sync(actor: str | None = None) -> dict[str, Any] | None:
+        loop = asyncio.get_running_loop()
+
+        def _publish(payload: dict[str, Any]) -> None:
+            # 同步在 worker 线程执行：把事件发布调回事件循环线程（asyncio.Queue 非线程安全）
+            loop.call_soon_threadsafe(broker.publish, payload)
+
+        try:
+            return await asyncio.to_thread(H.sync, db, broker, settings, actor, publish=_publish)
+        except Exception as exc:  # 后台同步失败不致命（下一周期重试）；手动接口仍走异常处理
+            hub_log.warning("hub sync failed: %s", exc)
+            return None
+
+    async def _hub_sync_loop() -> None:
+        interval = max(5.0, float(settings.hub_sync_interval or 0.0))
+        while True:
+            await asyncio.sleep(interval)
+            if not (settings.hub_sync_url or "").strip():
+                continue
+            await _run_hub_sync(None)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        bg = None
+        if (settings.hub_sync_url or "").strip() and float(settings.hub_sync_interval or 0.0) > 0:
+            bg = asyncio.create_task(_hub_sync_loop())
+        try:
+            yield
+        finally:
+            if bg is not None:
+                bg.cancel()
+                try:
+                    await bg
+                except BaseException:  # noqa: BLE001 - 关闭时吞掉取消/收尾异常
+                    pass
+
+    def _schedule_hub_sync() -> None:
+        """写操作成功后 1.5s 防抖触发一次同步（合并短时间内的连续写）。"""
+        if not (settings.hub_sync_url or "").strip():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _fire() -> None:
+            bg_state["timer"] = None
+            task = bg_state.get("task")
+            if task is not None and not task.done():
+                return
+            bg_state["task"] = loop.create_task(_run_hub_sync(None))
+
+        timer = bg_state.get("timer")
+        if timer is not None:
+            timer.cancel()
+        bg_state["timer"] = loop.call_later(1.5, _fire)
+
     app = FastAPI(
         title="V2 任务中心 API（Task Center）",
         description=(
             "主线 → 里程碑 → 任务 → 验收项 四级任务树；状态机驱动的流转；"
             "执行 AI 通过 REST 实时上报，看板经 SSE 实时刷新。\n\n"
             "写操作需带 `X-Actor` 请求头（或 body.actor），取值来自已登记执行体；"
-            "若服务端配置了 `TASK_CENTER_TOKEN`，还需 `X-TC-Token: <token>`（或 `Authorization: Bearer <token>`）。"
+            "若服务端配置了 `TASK_CENTER_TOKEN`，还需 `X-TC-Token: <token>`（或 `Authorization: Bearer <token>`）。\n\n"
+            "V2 中枢对齐：`GET|POST /api/v1/hub/sync`（与 V2 任务中枢 schema v2 双向增量同步，配置见 data/hub_sync.json）。"
         ),
         version=__version__,
+        lifespan=_lifespan,
         # 自建 Swagger 页面：openapi.json 用相对地址，挂在 V2 网关 /p/taskcenter/ 子路径下也能加载
         docs_url=None,
         openapi_url="/api/openapi.json",
@@ -116,9 +182,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if inflight > inflight_peak:
             inflight_peak = inflight
         try:
-            return await call_next(request)
+            response = await call_next(request)
         finally:
             inflight -= 1
+        # 写操作成功后防抖触发 V2 中枢同步（新建/流转/修改尽快回写中枢；同步自身与只读请求不触发）
+        path = request.url.path
+        if (
+            request.method in ("POST", "PATCH", "PUT", "DELETE")
+            and path.startswith("/api/v1/")
+            and not path.startswith("/api/v1/hub/sync")
+            and response.status_code < 400
+        ):
+            _schedule_hub_sync()
+        return response
 
     def _db_writable() -> tuple[bool, str]:
         """尝试 BEGIN IMMEDIATE 立即回滚：拿不到写锁（有长写事务在途）即判 db_writable=false。"""
@@ -347,6 +423,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actor = _actor(request, payload.pop("actor", None))
         result = I.create_task_for_improvement(db, broker, actor, improvement_id, **payload)
         return JSONResponse(result, status_code=201 if result["created"] else 200)
+
+    # ------------------------------ V2 中枢对齐（hub sync） ------------------------------
+    @router.get("/hub/sync", summary="V2 中枢对齐状态：是否配置（不暴露令牌）、对齐链接数、上次同步摘要")
+    async def hub_sync_status() -> dict[str, Any]:
+        return H.status(db, settings)
+
+    @router.post("/hub/sync", summary="立即执行 V2 任务中枢双向对齐（仅 Owner：拉取中枢任务/状态/事件/验收，并回写本地新建/修改）")
+    async def hub_sync_now(request: Request, body: HubSyncBody | None = None) -> dict[str, Any]:
+        payload = body.model_dump() if body else {}
+        actor_id = _actor(request, payload.get("actor"))
+        with db.read() as conn:
+            actor = S._require_actor(conn, actor_id)
+            S._require_owner(actor, "触发 V2 中枢同步")
+        if not (settings.hub_sync_url or "").strip():
+            raise S.AppError_("hub_not_configured", "未配置 V2 中枢地址（环境变量 TASK_CENTER_HUB_URL 或 data/hub_sync.json 的 url）", 409)
+        loop = asyncio.get_running_loop()
+
+        def _publish(payload_ev: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(broker.publish, payload_ev)
+
+        return await asyncio.to_thread(H.sync, db, broker, settings, actor["id"], publish=_publish)
 
     @router.get("/tasks", summary="任务平铺列表（支持筛选与分页）")
     async def list_tasks(

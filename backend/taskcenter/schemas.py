@@ -121,6 +121,12 @@ class ReapBody(_Body):
     actor: str | None = None
 
 
+class HubSyncBody(_Body):
+    """V2 任务中枢对齐（hub sync）：可选 actor（等价 X-Actor，仅 owner 可触发）。"""
+
+    actor: str | None = None
+
+
 class ProgressBody(_Body):
     percent: int | None = Field(default=None, ge=0, le=100)
     message: str = ""

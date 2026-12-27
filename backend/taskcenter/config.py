@@ -1,6 +1,7 @@
-"""运行配置：全部来自环境变量，带安全默认值。"""
+"""运行配置：全部来自环境变量，带安全默认值；V2 中枢同步还支持 data/hub_sync.json（env 优先）。"""
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,14 +27,51 @@ class Settings:
     readyz_max_inflight: int = 64
     # /readyz 写锁探测的最长等待（秒）：获取不到 BEGIN IMMEDIATE 即判 db_writable=false
     readyz_db_timeout: float = 0.35
+    # V2 任务中枢对齐（hub sync）：URL / 凭证（X-Hub-Token 或 Basic）/ 同步身份 / 周期秒（0=仅手动与写后触发）
+    hub_sync_url: str = ""
+    hub_sync_token: str = ""
+    hub_sync_basic: str = ""
+    hub_sync_actor: str = "W1"
+    hub_sync_interval: float = 0.0
 
     @classmethod
     def from_env(cls) -> "Settings":
         token = os.environ.get("TASK_CENTER_TOKEN", "").strip()
         cors = os.environ.get("TASK_CENTER_CORS", "").strip()
         origins = tuple(x.strip() for x in cors.split(",") if x.strip()) if cors else cls.cors_origins
+        db_path = os.environ.get("TASK_CENTER_DB", str(DEFAULT_DB))
+        # data/hub_sync.json（与库同目录；不入库）：{"url", "token"|"basic", "actor", "interval_s"}
+        hub_file = Path(db_path).expanduser().parent / "hub_sync.json"
+        file_cfg: dict = {}
+        if hub_file.is_file():
+            try:
+                loaded = json.loads(hub_file.read_text(encoding="utf-8"))
+                file_cfg = loaded if isinstance(loaded, dict) else {}
+            except Exception:
+                file_cfg = {}
+
+        def _hub_str(env_key: str, file_key: str, default: str = "") -> str:
+            raw = os.environ.get(env_key)
+            if raw is not None and raw.strip() != "":
+                return raw.strip()
+            val = file_cfg.get(file_key, default)
+            return str(val).strip() if val is not None else ""
+
+        def _hub_float(env_key: str, file_key: str, default: float = 0.0) -> float:
+            raw = os.environ.get(env_key)
+            if raw is not None and raw.strip() != "":
+                try:
+                    return float(raw)
+                except ValueError:
+                    return default
+            val = file_cfg.get(file_key)
+            try:
+                return float(val) if val is not None and str(val).strip() != "" else default
+            except (TypeError, ValueError):
+                return default
+
         return cls(
-            db_path=os.environ.get("TASK_CENTER_DB", str(DEFAULT_DB)),
+            db_path=db_path,
             token=token,
             heartbeat_ttl=int(os.environ.get("TASK_CENTER_HEARTBEAT_TTL", "180")),
             stale_started_hours=float(os.environ.get("TASK_CENTER_STALE_HOURS", "4")),
@@ -43,4 +81,9 @@ class Settings:
             sse_replay_limit=max(1, int(os.environ.get("TASK_CENTER_SSE_REPLAY_LIMIT", "500"))),
             readyz_max_inflight=max(1, int(os.environ.get("TASK_CENTER_READYZ_MAX_INFLIGHT", "64"))),
             readyz_db_timeout=max(0.05, float(os.environ.get("TASK_CENTER_READYZ_DB_TIMEOUT", "0.35"))),
+            hub_sync_url=_hub_str("TASK_CENTER_HUB_URL", "url").rstrip("/"),
+            hub_sync_token=_hub_str("TASK_CENTER_HUB_TOKEN", "token"),
+            hub_sync_basic=_hub_str("TASK_CENTER_HUB_BASIC", "basic"),
+            hub_sync_actor=_hub_str("TASK_CENTER_HUB_ACTOR", "actor", "W1") or "W1",
+            hub_sync_interval=max(0.0, _hub_float("TASK_CENTER_HUB_SYNC_INTERVAL", "interval_s", 0.0)),
         )
