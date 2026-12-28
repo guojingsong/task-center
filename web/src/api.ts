@@ -181,8 +181,11 @@ export const api = {
   updateExecutorGlobal: (actor: string, rules: string) =>
     request<{ rules: string; updated_at: string; updated_by: string }>("PUT", "/executors/global", { actor, body: { rules } }),
   fetchExecutorPrompt: (id: string) => request<ExecutorPromptPreview>("GET", `/executors/slots/${encodeURIComponent(id)}/prompt`),
-  writeExecutorPrompt: (actor: string, id: string, text?: string) =>
-    request<ExecutorPromptWriteResult>("POST", `/executors/slots/${encodeURIComponent(id)}/prompt/write`, { actor, body: text === undefined ? {} : { text } }),
+  writeExecutorPrompt: (actor: string, id: string, text?: string, kind: "prompt" | "schedule" = "prompt") =>
+    request<ExecutorPromptWriteResult>("POST", `/executors/slots/${encodeURIComponent(id)}/prompt/write`, {
+      actor,
+      body: { kind, ...(text === undefined ? {} : { text }) },
+    }),
   heartbeat: (actor: string, agentId: string, body: Record<string, unknown>) =>
     request<Agent>("POST", `/agents/${encodeURIComponent(agentId)}/heartbeat`, { actor, body }),
 };

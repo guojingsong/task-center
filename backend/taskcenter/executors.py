@@ -44,11 +44,13 @@ MACHINE_EDITABLE = [
 SLOT_COLS = [
     "id", "agent_id", "name", "machine_id", "kind", "scheduler", "trigger_text", "title",
     "duties", "traits", "prompt_source", "prompt_file", "managed_prompt",
+    "trigger_minutes", "rrule", "task_count", "schedule_state", "managed_schedule_prompt",
     "sort_order", "updated_at", "updated_by",
 ]
 SLOT_EDITABLE = [
     "agent_id", "name", "machine_id", "kind", "scheduler", "trigger_text", "title",
     "duties", "traits", "prompt_source", "prompt_file",
+    "trigger_minutes", "rrule", "task_count", "schedule_state",
 ]
 
 KIND_META = {
@@ -195,6 +197,25 @@ DEFAULT_SLOTS: list[dict[str, Any]] = [
     },
 ]
 
+SCHEDULE_DEFAULTS: dict[str, tuple[str, str, int, str]] = {
+    # trigger_minutes, rrule, task_count, schedule_state
+    "W1": ("6,20,40,58", "FREQ=HOURLY;INTERVAL=1", 4, "已建（4 档，当前停摆待恢复）"),
+    "W2": ("11,26,41,56", "FREQ=HOURLY;INTERVAL=1", 4, "待建（4 档）"),
+    "W3": ("", "", 0, "无定时（事件驱动 inbox）"),
+    "M1": ("0,30", "cron 0 <minute> * * * * *", 2, "已建（A/B 2 条）"),
+    "M2": ("10,40", "cron 0 <minute> * * * * *", 2, "已建（A/B 2 条）"),
+    "M3": ("20,50", "cron 0 <minute> * * * * *", 2, "已建（A/B 2 条）"),
+    "M4": ("5,35", "cron 0 <minute> * * * * *", 2, "待建（A/B 2 条）"),
+    "M5": ("15,45", "cron 0 <minute> * * * * *", 2, "待建（A/B 2 条）"),
+    "M6": ("25,55", "cron 0 <minute> * * * * *", 2, "待建（A/B 2 条）"),
+}
+for _s in DEFAULT_SLOTS:
+    _m, _r, _c, _st = SCHEDULE_DEFAULTS.get(_s["id"], ("", "", 0, ""))
+    _s.setdefault("trigger_minutes", _m)
+    _s.setdefault("rrule", _r)
+    _s.setdefault("task_count", _c)
+    _s.setdefault("schedule_state", _st)
+
 ENTRY_HINT = {
     "W1": "读取并严格执行 `{repo}/_runtime/plan/W1-值守巡检.md` 中的巡检流程，输出简短。",
     "W2": "读取并严格执行 `{repo}/_runtime/plan/W2-复核巡检.md` 中的复核流程，输出简短。",
@@ -235,11 +256,31 @@ def ensure_seed(db: Database) -> None:
             exists = conn.execute("SELECT 1 FROM executor_slots WHERE id=?", (s["id"],)).fetchone()
             if exists:
                 continue
-            cols = ["id", *SLOT_EDITABLE, "managed_prompt", "sort_order", "updated_at", "updated_by"]
-            vals = [s.get(c) if c in s else ("" if c == "managed_prompt" else (s.get("sort_order", 0) if c == "sort_order" else (now if c == "updated_at" else "system"))) for c in cols]
+            cols = ["id", *SLOT_EDITABLE, "managed_prompt", "managed_schedule_prompt", "sort_order", "updated_at", "updated_by"]
+            vals = []
+            for c in cols:
+                if c in s:
+                    vals.append(s.get(c))
+                elif c in ("managed_prompt", "managed_schedule_prompt"):
+                    vals.append("")
+                elif c == "sort_order":
+                    vals.append(s.get("sort_order", 0))
+                elif c == "updated_at":
+                    vals.append(now)
+                else:
+                    vals.append("system")
             conn.execute(
                 "INSERT INTO executor_slots(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))),
                 vals,
+            )
+        # v6 回填：老库新增的定时任务配置列为空时按默认种子补齐（不覆盖已编辑值）
+        for sid, (mins, rrule, count, state) in SCHEDULE_DEFAULTS.items():
+            if not (mins or state):
+                continue
+            conn.execute(
+                "UPDATE executor_slots SET trigger_minutes=?, rrule=?, task_count=?, schedule_state=? "
+                "WHERE id=? AND COALESCE(trigger_minutes,'')='' AND COALESCE(task_count,0)=0 AND COALESCE(schedule_state,'')=''",
+                (mins, rrule, count, state, sid),
             )
         if not conn.execute("SELECT 1 FROM meta WHERE key=?", (GLOBAL_KEY,)).fetchone():
             conn.execute("INSERT INTO meta(key,value) VALUES(?,?)", (GLOBAL_KEY, DEFAULT_GLOBAL_RULES))
@@ -339,6 +380,130 @@ def build_prompt(slot: dict[str, Any], machine: dict[str, Any], global_rules: st
     return "\n".join(lines)
 
 
+def _schedule_file(slot: dict[str, Any]) -> str:
+    base = slot.get("prompt_file") or ("_runtime/plan/executor-prompts/%s.md" % slot["id"])
+    return base[:-3] + "-schedule.md" if base.endswith(".md") else base + "-schedule.md"
+
+
+def _workbuddy_entry(sid: str, repo: str) -> str:
+    if sid == "W1":
+        return "读取并严格执行 %s/_runtime/plan/W1-值守巡检.md 中的巡检流程，输出简短。" % repo
+    if sid == "W2":
+        return "读取并严格执行 %s/_runtime/plan/W2-复核巡检.md 中的复核流程，输出简短。" % repo
+    return "读取并严格执行 %s/_runtime/plan/%s.md 中的流程，输出简短。" % (repo, sid)
+
+
+_MARVIS_BLOCKS = {"M1": "块①", "M2": "块②", "M3": "块③", "M4": "块④", "M5": "块⑤", "M6": "块⑥"}
+
+
+def build_schedule_prompt(slot: dict[str, Any], machine: dict[str, Any], global_rules: str = "") -> str:
+    """按槽位设定合成「建立定时任务的提示词」（供人工/Agent 在调度器里照做）。"""
+    sid = slot["id"]
+    name = slot.get("name") or sid
+    kind = slot.get("kind") or ""
+    repo = _norm(machine.get("repo_path") or "")
+    mname = machine.get("name") or slot.get("machine_id") or ""
+    agent = slot.get("agent_id") or sid
+    minutes = [m.strip() for m in str(slot.get("trigger_minutes") or "").split(",") if m.strip()]
+    try:
+        count = int(slot.get("task_count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if not count and minutes:
+        count = len(minutes)
+    rrule = slot.get("rrule") or ""
+    state = slot.get("schedule_state") or "未登记"
+    fmt_min = " / ".join(":%s" % m.zfill(2) for m in minutes) or "—"
+
+    lines: list[str] = []
+    lines.append("# 建立定时任务的提示词 · %s（%s）" % (sid, name))
+    lines.append("")
+    lines.append("用途：把整段交给可操作调度器的人/Agent，在 **%s** 上为槽位 **%s**（agent_id=`%s`）创建或修复定时任务。当前登记：**%s**。" % (mname, sid, agent, state))
+    lines.append("")
+
+    if kind == "workbuddy":
+        labels = ["A", "B", "C", "D", "E", "F"][: max(count, 1)]
+        entry = _workbuddy_entry(sid, repo)
+        lines += [
+            "## 1. 调度器与参数",
+            "- 调度器：**WorkBuddy 自动化**（在该工位的 WorkBuddy 界面创建）",
+            "- 任务数：**%d 条**循环任务（hourly；每条一份相同提示词）" % count,
+            "- 触发分：**%s**（%s 分）" % (fmt_min, ", ".join(minutes) or "—"),
+            "- rrule：`%s`" % (rrule or "FREQ=HOURLY;INTERVAL=1"),
+            "- 工作目录 cwd：`%s`" % repo,
+            "- 权限：`fullAccess`",
+            "- 提示词（各条完全相同、逐字使用，不含任何时间）：",
+            "  `%s`" % entry,
+            "",
+            "## 2. 已知引擎行为（实测，建前必读）",
+            "- `FREQ=HOURLY;INTERVAL=1` 会忽略 `BYMINUTE`，`nextRun = 更新/激活时刻 + 1 小时`。",
+            "- 错峰做法：每条任务在目标分钟前约 1 小时再更新/激活，或把 `validFrom` 设为「目标分 − 1 小时」。",
+            "- 若任务已存在但长期未触发（`next_run_at` 已过期）：优先逐条重设 `validFrom` 或重建，不要改提示词正文。",
+            "",
+            "## 3. 落地步骤",
+            "1. 打开 **%s** 上的 WorkBuddy → 自动化/定时任务。" % mname,
+            "2. 按触发分 **%s** 建 %d 条循环任务：名称 `%s 值守（档 %s）`；rrule 与 cwd 见上。" % (fmt_min, count, sid, "/".join(labels)),
+            "3. 每条粘贴同一句提示词（指向流程源文件 `%s`）。" % (slot.get("prompt_source") or "—"),
+            "4. 记录每条 `automation_id` 与 `next_run_at`，回填执行体规则页「调度状态 / 触发分」，并同步 `_runtime/plan/roster.json`。",
+            "5. 校验：在 TTT002 执行 `python _runtime/tools/v2_hub.py roster`，确认 %s 状态 active、无「档位异常（到期未跑）」，并观察 ≥2 个触发分有成功运行。" % sid,
+            "",
+            "## 4. 红线",
+            "- 提示词不含钟点；改流程只改源文件（%s），不改已存短句。" % (slot.get("prompt_source") or "流程源文件"),
+            "- 口令/token/密钥不写入任何文件或输出；不代 owner 拍板。",
+            "",
+        ]
+        if sid == "W2":
+            lines += ["## 5. 工位提醒", "- W2 在**移动云电脑（Z:）的 WorkBuddy 2 号**上创建，本机自动化不能跨机代建；建好后同样用 `v2_hub.py roster` 核对。", ""]
+    elif kind == "marvis":
+        block = _MARVIS_BLOCKS.get(sid, "对应块")
+        src = slot.get("prompt_source") or "_runtime/skills/v2-worker/references/schedule-prompt.md"
+        src_base = src.split("（")[0]
+        lines += [
+            "## 1. 调度器与参数",
+            "- 调度器：**马维斯定时任务**（在 %s 的马维斯对话中创建）" % mname,
+            "- 任务数：**%d 条**（A/B；每条每小时触发一次，合起来每 30 分钟一轮）" % (count or 2),
+            "- 标题前缀：`%s-`（如 `%s-定时值守A`、`%s-定时值守B`；前缀必须保留，roster 靠它识别）" % (sid, sid, sid),
+            "- 触发分：**%s**（%s 分）" % (fmt_min, ", ".join(minutes) or "—"),
+            "- 类型：cron；`time_value` 形如 `0 <分> * * * * *`（秒 分 时 日 月 周 年）",
+        ]
+        for i, m in enumerate((minutes + ["0", "30"])[:2]):
+            lab = "AB"[i]
+            lines.append("- 档 %s：标题 `%s-定时值守%s`；time_value `0 %s * * * * *`" % (lab, sid, lab, m))
+        lines += [
+            "- 提示词：**自包含全文，逐字粘贴** `%s` 的 %s 整块（不是一句指针；含 status→inbox→next→start→progress/check→done 循环与红线）" % (src_base, block),
+            "",
+            "## 2. 注意",
+            "- 改块内任何字，都要同步更新马维斯里已存的两条任务；已存在且内容一致时无需重复创建。",
+            "- 定时任务只负责唤醒；醒来无活只读退出，一次只做一个包。",
+            "- 当前在跑的 INTEL 共享池：醒来后按池协议执行 `python _runtime/tools/intel_pool.py take %s` 取件（一次 1 项，做完 done 再取）。" % sid,
+            "",
+            "## 3. 校验",
+            "- 本机执行 `python _runtime/tools/v2_hub.py roster` 看 %s 状态；马维斯任务列表看最近执行时间（`executed_list` 最后一条）。" % sid,
+            "- 若长期停在旧时间未执行（例如最后执行早于今天），检查马维斯调度器/客户端是否在运行并重新激活任务。",
+            "",
+        ]
+        if sid in ("M4", "M5", "M6"):
+            lines += ["## 4. 工位提醒", "- %s 在**移动云电脑（Z: 同一共享盘）**的马维斯上创建，本机不能跨机代建。" % sid, ""]
+    else:
+        lines += [
+            "## 事件驱动（不创建定时任务）",
+            "- 槽位 %s 的调度类型为 `%s`，**不需要建立定时任务**。" % (sid, kind or "inbox"),
+            "- 触发方式：W1 在 TTT002 执行 `python _runtime/tools/v2_hub.py w3 push --file <任务书> --dir inbox`，把任务书投到 `C:/rhgc/w3/inbox/`。",
+            "- W3 读取 `C:/rhgc/w3/inbox/` 新任务书执行，回执写 `C:/rhgc/w3/outbox/`；W1 用 `v2_hub.py w3 pull` 拉回 `_runtime/deliveries/W3/`。",
+            "- 若将来改为定时轮询：在 W3 用任务计划程序每 10 分钟执行 `w3 pull` 并检查 inbox 新文件；当前策略保持事件驱动。",
+            "",
+        ]
+
+    if global_rules.strip():
+        lines += ["## 红线（遵守）"]
+        for ln in global_rules.splitlines():
+            ln = ln.strip()
+            if ln:
+                lines.append("- %s" % ln.lstrip("-• ").strip())
+        lines.append("")
+    return "\n".join(lines)
+
+
 def _decorate_slot(conn, raw: dict[str, Any], machines: dict[str, dict[str, Any]], global_rules: str) -> dict[str, Any]:
     slot = dict(raw)
     machine = machines.get(slot.get("machine_id") or "", {})
@@ -346,6 +511,9 @@ def _decorate_slot(conn, raw: dict[str, Any], machines: dict[str, dict[str, Any]
     slot["kind_label"] = KIND_META.get(slot.get("kind") or "", {}).get("label", slot.get("kind") or "")
     slot["generated_prompt"] = build_prompt(slot, machine, global_rules) if machine else ""
     slot["prompt_dirty"] = bool(slot["generated_prompt"]) and slot.get("managed_prompt", "") != slot["generated_prompt"]
+    slot["generated_schedule_prompt"] = build_schedule_prompt(slot, machine, global_rules) if machine else ""
+    slot["schedule_prompt_dirty"] = bool(slot["generated_schedule_prompt"]) and slot.get("managed_schedule_prompt", "") != slot["generated_schedule_prompt"]
+    slot["schedule_file"] = _schedule_file(slot)
     return slot
 
 
@@ -383,7 +551,12 @@ def update_machine(db: Database, actor_id: str, machine_id: str, patch: dict[str
 
 
 def update_slot(db: Database, actor_id: str, slot_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-    data = {k: ("" if v is None else str(v).strip()) for k, v in patch.items() if k in SLOT_EDITABLE}
+    data = {k: ("" if v is None else str(v).strip()) for k, v in patch.items() if k in SLOT_EDITABLE and k != "task_count"}
+    if "task_count" in patch and patch["task_count"] is not None:
+        try:
+            data["task_count"] = max(0, int(patch["task_count"]))
+        except (TypeError, ValueError):
+            raise S.AppError_("invalid_task_count", "task_count 必须是非负整数", 422)
     if "machine_id" in data:
         with db.read() as conn:
             if not conn.execute("SELECT 1 FROM executor_machines WHERE id=?", (data["machine_id"],)).fetchone():
@@ -422,20 +595,31 @@ def prompt_preview(db: Database, slot_id: str, settings: Settings) -> dict[str, 
     with db.read() as conn:
         slot, machine, rules = _load_pair(conn, slot_id)
     text = build_prompt(slot, machine, rules)
+    sched_text = build_schedule_prompt(slot, machine, rules)
     rp = _runtime_paths(settings)
     rel = slot.get("prompt_file") or ("_runtime/plan/executor-prompts/%s.md" % slot_id)
-    disk_path = Path(rp["dir"]).parent / rel if rp["dir"] else None
-    if rp["dir"] and not disk_path:
-        disk_path = None
-    exists = bool(disk_path and disk_path.is_file())
+    sched_rel = _schedule_file(slot)
+
+    def _disk(rel_path: str) -> Path | None:
+        if not rp["dir"]:
+            return None
+        return Path(rp["dir"]).parent / rel_path
+
+    d1, d2 = _disk(rel), _disk(sched_rel)
     return {
         "slot_id": slot_id,
         "text": text,
         "managed_prompt": slot.get("managed_prompt") or "",
         "dirty": text != (slot.get("managed_prompt") or ""),
         "prompt_file": rel,
-        "prompt_path": str(disk_path) if disk_path else "",
-        "file_exists": exists,
+        "prompt_path": str(d1) if d1 else "",
+        "file_exists": bool(d1 and d1.is_file()),
+        "schedule_text": sched_text,
+        "managed_schedule_prompt": slot.get("managed_schedule_prompt") or "",
+        "schedule_dirty": sched_text != (slot.get("managed_schedule_prompt") or ""),
+        "schedule_file": sched_rel,
+        "schedule_path": str(d2) if d2 else "",
+        "schedule_file_exists": bool(d2 and d2.is_file()),
         "updated_at": slot.get("updated_at") or "",
         "updated_by": slot.get("updated_by") or "",
     }
@@ -448,14 +632,21 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def write_prompt(db: Database, actor_id: str, slot_id: str, settings: Settings, text: str | None = None) -> dict[str, Any]:
+def write_prompt(db: Database, actor_id: str, slot_id: str, settings: Settings, text: str | None = None,
+                 kind: str = "prompt") -> dict[str, Any]:
+    kind = "schedule" if str(kind).strip().lower() == "schedule" else "prompt"
     with db.read() as conn:
         slot, machine, rules = _load_pair(conn, slot_id)
-    prompt = (text if text and text.strip() else build_prompt(slot, machine, rules)).rstrip() + "\n"
+    if kind == "schedule":
+        content = (text if text and text.strip() else build_schedule_prompt(slot, machine, rules)).rstrip() + "\n"
+        col, rel = "managed_schedule_prompt", _schedule_file(slot)
+    else:
+        content = (text if text and text.strip() else build_prompt(slot, machine, rules)).rstrip() + "\n"
+        col, rel = "managed_prompt", (slot.get("prompt_file") or ("_runtime/plan/executor-prompts/%s.md" % slot_id))
     now = _now()
     with db.write() as conn:
-        conn.execute("UPDATE executor_slots SET managed_prompt=?, updated_at=?, updated_by=? WHERE id=?",
-                     (prompt, now, actor_id, slot_id))
+        conn.execute("UPDATE executor_slots SET %s=?, updated_at=?, updated_by=? WHERE id=?" % col,
+                     (content, now, actor_id, slot_id))
         snapshot = {
             "schema": "v2-executor-rules/1",
             "generated_at": now,
@@ -464,7 +655,6 @@ def write_prompt(db: Database, actor_id: str, slot_id: str, settings: Settings, 
             "machines": [dict(r) for r in conn.execute("SELECT * FROM executor_machines ORDER BY sort_order, id").fetchall()],
             "slots": [dict(r) for r in conn.execute("SELECT * FROM executor_slots ORDER BY sort_order, id").fetchall()],
         }
-    rel = slot.get("prompt_file") or ("_runtime/plan/executor-prompts/%s.md" % slot_id)
     rp = _runtime_paths(settings)
     file_written, warning = False, ""
     if not rp["available"]:
@@ -472,14 +662,15 @@ def write_prompt(db: Database, actor_id: str, slot_id: str, settings: Settings, 
     else:
         try:
             disk_path = Path(rp["dir"]).parent / rel
-            _atomic_write(disk_path, prompt)
+            _atomic_write(disk_path, content)
             _atomic_write(Path(rp["snapshot"]), json.dumps(snapshot, ensure_ascii=False, indent=1) + "\n")
             file_written = True
         except OSError as exc:
             warning = "写入文件失败：%s" % exc
     return {
         "slot_id": slot_id,
-        "text": prompt,
+        "kind": kind,
+        "text": content,
         "prompt_file": rel,
         "file_written": file_written,
         "warning": warning,

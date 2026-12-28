@@ -469,6 +469,14 @@ export interface ExecutorSlot {
   managed_prompt: string;
   generated_prompt: string;
   prompt_dirty: boolean;
+  trigger_minutes: string;
+  rrule: string;
+  task_count: number;
+  schedule_state: string;
+  managed_schedule_prompt: string;
+  generated_schedule_prompt: string;
+  schedule_prompt_dirty: boolean;
+  schedule_file: string;
   sort_order: number;
   updated_at: string;
   updated_by: string;
@@ -497,12 +505,19 @@ export interface ExecutorPromptPreview {
   prompt_file: string;
   prompt_path: string;
   file_exists: boolean;
+  schedule_text: string;
+  managed_schedule_prompt: string;
+  schedule_dirty: boolean;
+  schedule_file: string;
+  schedule_path: string;
+  schedule_file_exists: boolean;
   updated_at: string;
   updated_by: string;
 }
 
 export interface ExecutorPromptWriteResult {
   slot_id: string;
+  kind: string;
   text: string;
   prompt_file: string;
   file_written: boolean;

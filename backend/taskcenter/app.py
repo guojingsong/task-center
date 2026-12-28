@@ -620,11 +620,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def executors_prompt_preview(slot_id: str) -> dict[str, Any]:
         return X.prompt_preview(db, slot_id, settings)
 
-    @router.post("/executors/slots/{slot_id}/prompt/write", summary="写入托管提示词：落库 + 写 _runtime/plan/executor-prompts/<槽位>.md + 刷新 executor-rules.json（仅主控 / Owner）")
+    @router.post("/executors/slots/{slot_id}/prompt/write", summary="写入托管提示词：kind=prompt 写 <槽位>.md；kind=schedule 写 <槽位>-schedule.md（建立定时任务提示词）；落库 + 刷新 executor-rules.json（仅主控 / Owner）")
     async def executors_prompt_write(slot_id: str, request: Request, body: PromptWriteBody | None = None) -> dict[str, Any]:
         payload = body.model_dump() if body else {}
         actor_id = _require_owner_actor(request, payload.get("actor"), "写入托管提示词")
-        return X.write_prompt(db, actor_id, slot_id, settings, text=payload.get("text"))
+        return X.write_prompt(db, actor_id, slot_id, settings, text=payload.get("text"), kind=payload.get("kind") or "prompt")
 
     app.include_router(router)
 

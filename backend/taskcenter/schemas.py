@@ -226,6 +226,10 @@ class SlotPatch(_Body):
     traits: str | None = None
     prompt_source: str | None = None
     prompt_file: str | None = None
+    trigger_minutes: str | None = None
+    rrule: str | None = None
+    task_count: int | None = None
+    schedule_state: str | None = None
     actor: str | None = None
 
 
@@ -237,7 +241,8 @@ class GlobalRulesBody(_Body):
 
 
 class PromptWriteBody(_Body):
-    """执行体规则管理：写入托管提示词（text 省略则按当前设定重新合成）。"""
+    """执行体规则管理：写入托管提示词（text 省略则按当前设定重新合成；kind=prompt|schedule）。"""
 
     text: str | None = None
+    kind: str = "prompt"
     actor: str | None = None

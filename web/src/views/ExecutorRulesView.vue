@@ -25,6 +25,9 @@ const preview = ref<ExecutorPromptPreview | null>(null);
 const promptText = ref("");
 const writeWarning = ref("");
 const lastWriteInfo = ref<ExecutorPromptWriteResult | null>(null);
+const scheduleText = ref("");
+const scheduleWarning = ref("");
+const lastScheduleWrite = ref<ExecutorPromptWriteResult | null>(null);
 
 const MACHINE_KEYS = [
   "code", "name", "role", "os", "python_path", "repo_path", "shared_dir", "drive_map",
@@ -33,6 +36,7 @@ const MACHINE_KEYS = [
 const SLOT_KEYS = [
   "agent_id", "name", "machine_id", "kind", "scheduler", "trigger_text", "title",
   "duties", "traits", "prompt_source", "prompt_file",
+  "trigger_minutes", "rrule", "schedule_state", "task_count",
 ] as const;
 
 const machines = computed<ExecutorMachine[]>(() => data.value?.machines ?? []);
@@ -43,6 +47,7 @@ const currentMachine = computed(() => machines.value.find((m) => m.id === select
 const currentSlot = computed(() => slots.value.find((s) => s.id === selected.value.id) || null);
 const machineSlots = computed(() => slots.value.filter((s) => s.machine_id === selected.value.id));
 const hasUnsavedPrompt = computed(() => promptText.value.trim() !== (preview.value?.managed_prompt || "").trim());
+const hasUnsavedSchedule = computed(() => scheduleText.value.trim() !== (preview.value?.managed_schedule_prompt || "").trim());
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -66,11 +71,15 @@ async function loadPreview(): Promise<void> {
     const pv = await api.fetchExecutorPrompt(selected.value.id);
     preview.value = pv;
     promptText.value = pv.text;
+    scheduleText.value = pv.schedule_text;
     writeWarning.value = "";
+    scheduleWarning.value = "";
     lastWriteInfo.value = null;
+    lastScheduleWrite.value = null;
   } catch (e) {
     preview.value = null;
     promptText.value = "";
+    scheduleText.value = "";
     ElMessage.error(errText(e));
   }
 }
@@ -108,6 +117,7 @@ function selectMachine(id: string): void {
   fillDraft(machineDraft, m, MACHINE_KEYS);
   preview.value = null;
   promptText.value = "";
+  scheduleText.value = "";
 }
 
 function selectSlot(id: string): void {
@@ -115,6 +125,7 @@ function selectSlot(id: string): void {
   const s = slots.value.find((x) => x.id === id) || null;
   fillDraft(slotDraft, s, SLOT_KEYS);
   promptText.value = "";
+  scheduleText.value = "";
   preview.value = null;
   void loadPreview();
 }
@@ -137,7 +148,10 @@ async function saveSlot(): Promise<void> {
   if (!currentSlot.value || !canEdit.value) return;
   savingSlot.value = true;
   try {
-    await api.updateExecutorSlot(store.identity.id, currentSlot.value.id, { ...slotDraft });
+    await api.updateExecutorSlot(store.identity.id, currentSlot.value.id, {
+      ...slotDraft,
+      task_count: Number(slotDraft.task_count || 0),
+    });
     ElMessage.success(`槽位 ${currentSlot.value.id} 设定已保存，提示词已重新生成`);
     await loadAll({ resetGlobal: false, resetDraft: true });
   } catch (e) {
@@ -182,7 +196,7 @@ async function writePrompt(): Promise<void> {
   writing.value = true;
   writeWarning.value = "";
   try {
-    const res = await api.writeExecutorPrompt(store.identity.id, currentSlot.value.id, promptText.value);
+    const res = await api.writeExecutorPrompt(store.identity.id, currentSlot.value.id, promptText.value, "prompt");
     lastWriteInfo.value = res;
     writeWarning.value = res.warning || "";
     if (res.file_written) ElMessage.success(`已写入托管提示词：${res.prompt_file}`);
@@ -192,6 +206,44 @@ async function writePrompt(): Promise<void> {
     const pv = await api.fetchExecutorPrompt(currentSlot.value.id);
     preview.value = pv;
     promptText.value = res.text;
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    writing.value = false;
+  }
+}
+
+function regenerateSchedule(): void {
+  if (!preview.value) return;
+  scheduleText.value = preview.value.schedule_text;
+  scheduleWarning.value = "";
+  ElMessage.success("已按当前设定重新生成定时任务提示词（尚未写入托管）");
+}
+
+async function copySchedule(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(scheduleText.value);
+    ElMessage.success("定时任务提示词已复制");
+  } catch {
+    ElMessage.warning("浏览器不允许剪贴板访问，请手动全选复制");
+  }
+}
+
+async function writeSchedulePrompt(): Promise<void> {
+  if (!currentSlot.value || !canEdit.value) return;
+  writing.value = true;
+  scheduleWarning.value = "";
+  try {
+    const res = await api.writeExecutorPrompt(store.identity.id, currentSlot.value.id, scheduleText.value, "schedule");
+    lastScheduleWrite.value = res;
+    scheduleWarning.value = res.warning || "";
+    if (res.file_written) ElMessage.success(`已写入定时任务提示词：${res.prompt_file}`);
+    else ElMessage.warning(res.warning || "已保存到数据库，但文件未写入");
+    const res2 = await api.fetchExecutors();
+    data.value = res2;
+    const pv = await api.fetchExecutorPrompt(currentSlot.value.id);
+    preview.value = pv;
+    scheduleText.value = res.text;
   } catch (e) {
     ElMessage.error(errText(e));
   } finally {
@@ -369,6 +421,18 @@ onMounted(() => {
               <el-form-item label="托管提示词文件 prompt_file">
                 <el-input v-model="slotDraft.prompt_file" class="mono" placeholder="_runtime/plan/executor-prompts/W1.md" />
               </el-form-item>
+              <el-form-item label="触发分 trigger_minutes（逗号分隔）">
+                <el-input v-model="slotDraft.trigger_minutes" class="mono" placeholder="6,20,40,58" />
+              </el-form-item>
+              <el-form-item label="任务数 task_count">
+                <el-input v-model="slotDraft.task_count" class="mono" placeholder="4（WorkBuddy 四档 / 马维斯 2 / W3 为 0）" />
+              </el-form-item>
+              <el-form-item label="rrule / cron">
+                <el-input v-model="slotDraft.rrule" class="mono" placeholder="FREQ=HOURLY;INTERVAL=1" />
+              </el-form-item>
+              <el-form-item label="调度状态 schedule_state">
+                <el-input v-model="slotDraft.schedule_state" placeholder="已建（4 档）/ 待建（4 档）/ 无定时（事件驱动）" />
+              </el-form-item>
             </el-form>
             <div class="meta-line">
               最近更新：{{ currentSlot.updated_at || "—" }} · {{ currentSlot.updated_by || "—" }} ·
@@ -419,6 +483,39 @@ onMounted(() => {
             <p class="panel__foot">
               写入内容：保存到任务中心数据库（executor_slots.managed_prompt）→ 写 <code>_runtime/plan/executor-prompts/&lt;槽位&gt;.md</code> → 刷新 <code>_runtime/plan/executor-rules.json</code> 快照。
               不覆盖 W1/W2 的巡检 SOP 与马维斯的自包含块；如需让调度器直接引用生成结果，把调度器短句指向对应托管文件即可。
+            </p>
+          </div>
+
+          <div class="tc-card panel prompt-panel">
+            <div class="panel__head">
+              <div>
+                <h3 class="card-title"><el-icon><DocumentChecked /></el-icon>建立定时任务的提示词 · <span class="mono">{{ currentSlot.id }}</span></h3>
+                <p class="panel__sub">按机器与槽位设定合成「如何在调度器里建定时任务」的整段提示词（WorkBuddy 四档 / 马维斯 A·B / W3 事件驱动），可复制或写入托管文件。</p>
+              </div>
+              <div class="prompt-actions">
+                <el-tag v-if="hasUnsavedSchedule" type="warning" size="small" effect="plain">有未写入托管的修改</el-tag>
+                <el-tag v-else-if="preview?.managed_schedule_prompt" type="success" size="small" effect="plain">已与托管版本一致</el-tag>
+                <el-tag v-else type="info" size="small" effect="plain">尚未写入托管</el-tag>
+                <el-button size="small" :disabled="!preview" @click="regenerateSchedule">重新生成</el-button>
+                <el-button size="small" :disabled="!scheduleText" @click="copySchedule">
+                  <el-icon style="margin-right: 4px"><CopyDocument /></el-icon>复制
+                </el-button>
+                <el-button type="primary" size="small" :disabled="!canEdit" :loading="writing" @click="writeSchedulePrompt">
+                  写入定时任务提示词
+                </el-button>
+              </div>
+            </div>
+            <el-alert v-if="scheduleWarning" class="exec-alert" type="warning" :closable="false" show-icon :title="scheduleWarning" />
+            <textarea v-model="scheduleText" class="prompt-editor prompt-editor--schedule mono" spellcheck="false" aria-label="建立定时任务的提示词" />
+            <div class="prompt-meta">
+              <span>托管文件：<code>{{ preview?.schedule_file || currentSlot.schedule_file || "—" }}</code></span>
+              <span :class="preview?.schedule_file_exists ? 'ok' : 'warn'">{{ preview?.schedule_file_exists ? "磁盘文件已存在" : "磁盘文件尚未生成" }}</span>
+              <span v-if="lastScheduleWrite">最近写入：{{ lastScheduleWrite.updated_at }} · {{ lastScheduleWrite.updated_by }} · {{ lastScheduleWrite.file_written ? "已落盘" : "仅存库" }}</span>
+              <span>调度：{{ currentSlot.scheduler || "—" }} · 触发分 {{ currentSlot.trigger_minutes || "—" }} · 任务数 {{ currentSlot.task_count }} · {{ currentSlot.schedule_state || "未登记" }}</span>
+            </div>
+            <p class="panel__foot">
+              内容随「机器（工位/路径/权限）+ 槽位（调度器/触发分/任务数/调度状态/流程源文件）」实时生成；写入后落 <code>&lt;槽位&gt;-schedule.md</code>。
+              提示词内已写入实测引擎行为（hourly 忽略 BYMINUTE、validFrom 错峰、马维斯自包含块逐字粘贴、W3 事件驱动不建定时），照做即可建出可用定时。
             </p>
           </div>
         </template>
@@ -700,6 +797,10 @@ onMounted(() => {
 
 .prompt-editor--short {
   min-height: 140px;
+}
+
+.prompt-editor--schedule {
+  min-height: 320px;
 }
 
 .prompt-meta {

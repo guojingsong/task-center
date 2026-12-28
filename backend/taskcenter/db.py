@@ -13,7 +13,7 @@ from typing import Iterator
 
 from . import domain as D
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -198,6 +198,11 @@ CREATE TABLE IF NOT EXISTS executor_slots (
     prompt_source  TEXT NOT NULL DEFAULT '',
     prompt_file    TEXT NOT NULL DEFAULT '',
     managed_prompt TEXT NOT NULL DEFAULT '',
+    trigger_minutes TEXT NOT NULL DEFAULT '',
+    rrule          TEXT NOT NULL DEFAULT '',
+    task_count     INTEGER NOT NULL DEFAULT 0,
+    schedule_state TEXT NOT NULL DEFAULT '',
+    managed_schedule_prompt TEXT NOT NULL DEFAULT '',
     sort_order     INTEGER NOT NULL DEFAULT 0,
     updated_at     TEXT NOT NULL DEFAULT '',
     updated_by     TEXT NOT NULL DEFAULT ''
@@ -248,6 +253,17 @@ class Database:
         link_cols = {r["name"] for r in conn.execute("PRAGMA table_info(hub_links)").fetchall()}
         if link_cols and "echo_ranges" not in link_cols:
             conn.execute("ALTER TABLE hub_links ADD COLUMN echo_ranges TEXT NOT NULL DEFAULT '[]'")
+        # v5 → v6：执行体槽位补定时任务配置列与定时任务提示词托管列（幂等）
+        slot_cols = {r["name"] for r in conn.execute("PRAGMA table_info(executor_slots)").fetchall()}
+        for col, ddl in (
+            ("trigger_minutes", "TEXT NOT NULL DEFAULT ''"),
+            ("rrule", "TEXT NOT NULL DEFAULT ''"),
+            ("task_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("schedule_state", "TEXT NOT NULL DEFAULT ''"),
+            ("managed_schedule_prompt", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if slot_cols and col not in slot_cols:
+                conn.execute("ALTER TABLE executor_slots ADD COLUMN %s %s" % (col, ddl))
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)")
 
     def connect(self) -> sqlite3.Connection:

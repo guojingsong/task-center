@@ -1,5 +1,6 @@
 # 任务中心（Task Center）— V2 独立子项目
 
+> v2.4.0：执行体规则页新增「建立定时任务的提示词」（按 WorkBuddy 四档 / 马维斯 A·B / W3 事件驱动生成整段建任务提示词，可复制或写入 `<槽位>-schedule.md`；schema v6 增 trigger_minutes / rrule / task_count / schedule_state / managed_schedule_prompt）。
 > v2.3.0 新增「执行体规则」页：管理 TTT / 移动云电脑 / 腾讯云 3 台机器与 W1~W3、M1~M6 共 9 个槽位的特点职责、共享目录、盘符映射、SSH / 外网 / GitHub 设定；按设定生成提示词并写入 `_runtime/plan/executor-prompts/<槽位>.md` 与 `executor-rules.json`（接口 `/api/v1/executors*`，写操作仅主控 / Owner）。
 
 > 位置：`projects/task-center/`（云匠矩阵 V2.0 仓库内）
