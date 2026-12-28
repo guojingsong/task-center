@@ -74,3 +74,37 @@ def test_trigger_without_upstream_returns_503(tmp_path: Path, monkeypatch):
     assert r.status_code == 503
     r = client.get("/api/v1/trigger/recent")
     assert r.status_code == 200 and r.json()["items"] == [] and "warning" in r.json()
+
+
+def test_timers_list_and_toggle_proxy(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path)
+    calls: list = []
+
+    def fake_call(settings, method, path, payload=None, timeout=120.0):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/api/timers":
+            return {"available": True, "identity": "e8e8869f-xxxx", "timers": [
+                {"id": "t1", "name": "W1 值守巡检（档 C）", "status": "ACTIVE", "active": True, "next_run": "12-28 12:11"}]}
+        if method == "POST" and path == "/api/timers":
+            return {"ok": True, "action": payload.get("action"), "n": len(payload.get("ids") or []) or 1, "changed": []}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(TR, "_call", fake_call)
+    r = client.get("/api/v1/trigger/timers")
+    assert r.status_code == 200 and r.json()["available"] is True
+    assert r.json()["timers"][0]["name"].startswith("W1")
+    # 仅 owner
+    assert client.post("/api/v1/trigger/timers", json={"action": "pause", "ids": ["t1"]}, headers=M1).status_code == 403
+    assert client.post("/api/v1/trigger/timers", json={"action": "pause", "ids": ["t1"]}).status_code == 400
+    # 单条停用 / 启用
+    r = client.post("/api/v1/trigger/timers", json={"action": "pause", "ids": ["t1"]}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["requested_by"] == "W1"
+    r = client.post("/api/v1/trigger/timers", json={"action": "resume", "ids": ["t1"]}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["action"] == "resume"
+    # 全部
+    r = client.post("/api/v1/trigger/timers", json={"action": "pause_all"}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["action"] == "pause_all"
+    # 非法 action 422（且不转发）
+    n_before = len(calls)
+    assert client.post("/api/v1/trigger/timers", json={"action": "kill"}, headers=OWNER).status_code == 422
+    assert len(calls) == n_before

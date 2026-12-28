@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Refresh, VideoPlay } from "@element-plus/icons-vue";
 import { api, ApiError } from "../api";
 import { useTaskStore } from "../stores/task";
-import type { TriggerPreset, TriggerPresetsResponse, TriggerRecentItem, TriggerResult } from "../types";
+import type { TimerItem, TimersResponse, TriggerPreset, TriggerPresetsResponse, TriggerRecentItem, TriggerResult } from "../types";
 
 const store = useTaskStore();
 const info = ref<TriggerPresetsResponse | null>(null);
@@ -14,12 +14,15 @@ const running = ref("");
 const target = ref("wb");
 const text = ref("");
 const last = ref<TriggerResult | null>(null);
+const timers = ref<TimersResponse | null>(null);
+const timerBusy = ref("");
 let timer: number | null = null;
 
 const canEdit = computed(() => store.identity.role === "owner");
 const presets = computed<TriggerPreset[]>(() => info.value?.presets || []);
 const targets = computed(() => info.value?.targets || []);
 const upstreamOk = computed(() => !!info.value?.available);
+const timerList = computed<TimerItem[]>(() => timers.value?.timers || []);
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -32,6 +35,11 @@ async function load(reloadInfo = false): Promise<void> {
     if (reloadInfo || !info.value) info.value = await api.fetchTriggerPresets();
     const r = await api.fetchTriggerRecent();
     recent.value = r.items || [];
+    try {
+      timers.value = await api.fetchTimers();
+    } catch {
+      timers.value = { available: false, reason: "上游不可达", timers: [] };
+    }
   } catch (e) {
     ElMessage.error(errText(e));
   } finally {
@@ -79,6 +87,42 @@ async function fireCustom(): Promise<void> {
     ElMessage.error(errText(e));
   } finally {
     running.value = "";
+  }
+}
+
+async function toggleTimer(row: TimerItem): Promise<void> {
+  if (!canEdit.value) return;
+  const action = row.active ? "pause" : "resume";
+  timerBusy.value = row.id;
+  try {
+    const res = await api.setTimers(store.identity.id, action, [row.id]);
+    if (res.ok) ElMessage.success(`已${action === "pause" ? "停用" : "启用"}：${row.name}`);
+    else ElMessage.error("操作失败：" + (res.detail || "未知原因"));
+    await load(false);
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    timerBusy.value = "";
+  }
+}
+
+async function allTimers(action: "pause_all" | "resume_all"): Promise<void> {
+  if (!canEdit.value) return;
+  try {
+    await ElMessageBox.confirm(action === "pause_all" ? "停用全部本机 WorkBuddy 定时任务？" : "启用全部本机 WorkBuddy 定时任务？", "定时任务开关", { type: "warning" });
+  } catch {
+    return;
+  }
+  timerBusy.value = "all";
+  try {
+    const res = await api.setTimers(store.identity.id, action);
+    if (res.ok) ElMessage.success(`已${action === "pause_all" ? "停用" : "启用"} ${res.n ?? 0} 条`);
+    else ElMessage.error("操作失败：" + (res.detail || "未知原因"));
+    await load(false);
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    timerBusy.value = "";
   }
 }
 
@@ -178,6 +222,42 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
+
+    <section class="tc-card tg-card">
+      <div class="card-title">定时任务开关（本机 WorkBuddy · TTT）</div>
+      <p class="tg-foot" style="margin: 2px 0 8px">
+        停用 = status <code>PAUSED</code>（界面与配置保留，不再被调度）；启用 = <code>ACTIVE</code> 且约 1 分钟后到点。
+        只影响 TTT 本机自动化（W1 四档等）；调度器下一 tick 生效（8/9/10/14 点高峰期派发有最多 20 分钟确定性抖动）。
+      </p>
+      <div v-if="timers && !timers.available" class="tg-foot">定时任务列表不可用：{{ timers.reason || "上游不可达" }}</div>
+      <el-table v-else :data="timerList" size="small" style="width: 100%">
+        <el-table-column label="状态" width="96">
+          <template #default="{ row }">
+            <el-tag :type="row.active ? 'success' : 'info'" size="small" effect="plain">{{ row.active ? "ACTIVE" : "PAUSED" }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="任务" min-width="210" />
+        <el-table-column prop="next_run" label="下次运行" width="104" />
+        <el-table-column prop="rrule" label="rrule" min-width="140" show-overflow-tooltip />
+        <el-table-column label="操作" width="88">
+          <template #default="{ row }">
+            <el-button
+              size="small"
+              :type="row.active ? 'warning' : 'success'"
+              plain
+              :disabled="!canEdit || !upstreamOk || timerBusy !== ''"
+              :loading="timerBusy === row.id"
+              @click="toggleTimer(row)"
+            >{{ row.active ? "停用" : "启用" }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+        <el-button size="small" :disabled="!canEdit || !upstreamOk || timerBusy !== ''" @click="allTimers('pause_all')">全部停用</el-button>
+        <el-button size="small" :disabled="!canEdit || !upstreamOk || timerBusy !== ''" @click="allTimers('resume_all')">全部启用</el-button>
+        <span v-if="timers?.identity" class="tg-foot" style="margin: 0">WorkBuddy 登录身份 <span class="mono">{{ timers.identity.slice(0, 8) }}</span></span>
+      </div>
+    </section>
 
     <section class="tc-card tg-card">
       <div class="card-title">最近触发（来自 TTT 审计）</div>

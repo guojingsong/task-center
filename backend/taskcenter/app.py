@@ -49,6 +49,7 @@ from .schemas import (
     SubtaskReopen,
     TaskCreate,
     TaskPatch,
+    TimerActionBody,
     TransitionBody,
     TriggerBody,
 )
@@ -642,6 +643,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actor_id = _require_owner_actor(request, payload.get("actor"), "触发调用 AI")
         payload["actor"] = actor_id
         return await asyncio.to_thread(TR.run, settings, actor_id, payload)
+
+    @router.get("/trigger/timers", summary="定时任务开关：列出本机 WorkBuddy 自动化及状态（只读，代理 TTT 触发台）")
+    async def trigger_timers() -> dict[str, Any]:
+        return await asyncio.to_thread(TR.timers, settings)
+
+    @router.post("/trigger/timers", summary="定时任务开关：pause / resume / pause_all / resume_all 本机 WorkBuddy 自动化（仅主控 / Owner）")
+    async def trigger_timers_set(request: Request, body: TimerActionBody) -> dict[str, Any]:
+        payload = body.model_dump(exclude_unset=True)
+        actor_id = _require_owner_actor(request, payload.get("actor"), "启停定时任务")
+        return await asyncio.to_thread(TR.set_timers, settings, actor_id, payload.get("action") or "", payload.get("ids"))
 
     app.include_router(router)
 

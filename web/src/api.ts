@@ -18,6 +18,8 @@ import type {
   TriggerPresetsResponse,
   TriggerRecentResponse,
   TriggerResult,
+  TimersResponse,
+  TimerActionResponse,
 } from "./types";
 
 const TOKEN_KEY = "tc_api_token";
@@ -196,6 +198,9 @@ export const api = {
   fetchTriggerPresets: () => request<TriggerPresetsResponse>("GET", "/trigger/presets"),
   fetchTriggerRecent: () => request<TriggerRecentResponse>("GET", "/trigger/recent"),
   runTrigger: (actor: string, body: Record<string, unknown>) => request<TriggerResult>("POST", "/trigger", { actor, body }),
+  fetchTimers: () => request<TimersResponse>("GET", "/trigger/timers"),
+  setTimers: (actor: string, action: string, ids?: string[]) =>
+    request<TimerActionResponse>("POST", "/trigger/timers", { actor, body: { action, ...(ids ? { ids } : {}) } }),
 };
 
 /** 从扁平任务列表构造 curl 示例（用于抽屉里的“复制接口调用”）。 */

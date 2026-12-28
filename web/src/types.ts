@@ -564,3 +564,30 @@ export interface TriggerRecentResponse {
   items: TriggerRecentItem[];
   warning?: string;
 }
+
+
+export interface TimerItem {
+  id: string;
+  name: string;
+  status: string;
+  active: boolean;
+  rrule: string;
+  next_run: string | null;
+  owner: string;
+  mine: boolean | null;
+}
+
+export interface TimersResponse {
+  available: boolean;
+  reason?: string;
+  identity?: string;
+  timers: TimerItem[];
+}
+
+export interface TimerActionResponse {
+  ok: boolean;
+  action?: string;
+  detail?: string;
+  n?: number;
+  changed?: { id: string; name: string; to: string }[];
+}

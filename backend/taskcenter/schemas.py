@@ -256,3 +256,11 @@ class TriggerBody(_Body):
     text: str | None = None
     wb_model: str | None = None
     actor: str | None = None
+
+
+class TimerActionBody(_Body):
+    """定时任务开关：pause / resume / pause_all / resume_all（仅主控 / Owner）。"""
+
+    action: str = ""
+    ids: list[str] | None = None
+    actor: str | None = None
