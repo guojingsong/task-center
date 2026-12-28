@@ -1,5 +1,6 @@
 # 任务中心（Task Center）— V2 独立子项目
 
+> v2.7.0：「触发调用」页新增「定时任务开关 · 马维斯（TTT · 6 条 A/B）」：列出 TTT 马维斯 `schedules/*.yaml` 六条定时（状态/cron/上次执行），可逐条或全部停用/启用（改 yaml `status` 1/0）；接口 `GET/POST /api/v1/trigger/marvis-timers`（写仅 Owner）；上游 TTT trigger_server 增 `/api/marvis/timers`。注意：马维斯是否热读 yaml 未证实、其定时自 12-26 16:20 停摆。
 > v2.6.0：「触发调用」页新增「定时任务开关」（列出 TTT 本机 WorkBuddy 自动化，可逐条/全部 停用(PAUSED)/启用(ACTIVE)；接口 `GET/POST /api/v1/trigger/timers`，写操作仅 Owner）；上游 TTT trigger_server 增 `/api/timers`。
 > v2.5.0 新增「触发调用」页（`/trigger`）：点按钮→任务中心转发到 TTT 触发台（`127.0.0.1:18891`，ssh -R）→ trigger.py 以 UI 注入直接叫醒 WorkBuddy W1 / 马维斯 M1~M3；接口 `/api/v1/trigger/presets|recent|POST /trigger`（写操作仅 Owner），上游由 `TASK_CENTER_TRIGGER_UPSTREAM` 配置。
 > v2.4.0：执行体规则页新增「建立定时任务的提示词」（按 WorkBuddy 四档 / 马维斯 A·B / W3 事件驱动生成整段建任务提示词，可复制或写入 `<槽位>-schedule.md`；schema v6 增 trigger_minutes / rrule / task_count / schedule_state / managed_schedule_prompt）。

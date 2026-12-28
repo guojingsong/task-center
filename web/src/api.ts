@@ -20,6 +20,7 @@ import type {
   TriggerResult,
   TimersResponse,
   TimerActionResponse,
+  MarvisTimersResponse,
 } from "./types";
 
 const TOKEN_KEY = "tc_api_token";
@@ -201,6 +202,9 @@ export const api = {
   fetchTimers: () => request<TimersResponse>("GET", "/trigger/timers"),
   setTimers: (actor: string, action: string, ids?: string[]) =>
     request<TimerActionResponse>("POST", "/trigger/timers", { actor, body: { action, ...(ids ? { ids } : {}) } }),
+  fetchMarvisTimers: () => request<MarvisTimersResponse>("GET", "/trigger/marvis-timers"),
+  setMarvisTimers: (actor: string, action: string, ids?: string[]) =>
+    request<TimerActionResponse>("POST", "/trigger/marvis-timers", { actor, body: { action, ...(ids ? { ids } : {}) } }),
 };
 
 /** 从扁平任务列表构造 curl 示例（用于抽屉里的“复制接口调用”）。 */

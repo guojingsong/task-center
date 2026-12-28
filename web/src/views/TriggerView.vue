@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { Refresh, VideoPlay } from "@element-plus/icons-vue";
 import { api, ApiError } from "../api";
 import { useTaskStore } from "../stores/task";
-import type { TimerItem, TimersResponse, TriggerPreset, TriggerPresetsResponse, TriggerRecentItem, TriggerResult } from "../types";
+import type { MarvisTimerItem, MarvisTimersResponse, TimerItem, TimersResponse, TriggerPreset, TriggerPresetsResponse, TriggerRecentItem, TriggerResult } from "../types";
 
 const store = useTaskStore();
 const info = ref<TriggerPresetsResponse | null>(null);
@@ -16,6 +16,8 @@ const text = ref("");
 const last = ref<TriggerResult | null>(null);
 const timers = ref<TimersResponse | null>(null);
 const timerBusy = ref("");
+const mtimers = ref<MarvisTimersResponse | null>(null);
+const mtimerBusy = ref("");
 let timer: number | null = null;
 
 const canEdit = computed(() => store.identity.role === "owner");
@@ -23,6 +25,7 @@ const presets = computed<TriggerPreset[]>(() => info.value?.presets || []);
 const targets = computed(() => info.value?.targets || []);
 const upstreamOk = computed(() => !!info.value?.available);
 const timerList = computed<TimerItem[]>(() => timers.value?.timers || []);
+const mtimerList = computed<MarvisTimerItem[]>(() => mtimers.value?.timers || []);
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -39,6 +42,11 @@ async function load(reloadInfo = false): Promise<void> {
       timers.value = await api.fetchTimers();
     } catch {
       timers.value = { available: false, reason: "上游不可达", timers: [] };
+    }
+    try {
+      mtimers.value = await api.fetchMarvisTimers();
+    } catch {
+      mtimers.value = { available: false, reason: "上游不可达", timers: [] };
     }
   } catch (e) {
     ElMessage.error(errText(e));
@@ -123,6 +131,42 @@ async function allTimers(action: "pause_all" | "resume_all"): Promise<void> {
     ElMessage.error(errText(e));
   } finally {
     timerBusy.value = "";
+  }
+}
+
+async function toggleMTimer(row: MarvisTimerItem): Promise<void> {
+  if (!canEdit.value) return;
+  const action = row.active ? "pause" : "resume";
+  mtimerBusy.value = row.id;
+  try {
+    const res = await api.setMarvisTimers(store.identity.id, action, [row.id]);
+    if (res.ok) ElMessage.success(`已${action === "pause" ? "停用" : "启用"}（写入 yaml）：${row.name}${res.n === 0 ? "（状态未变）" : ""}`);
+    else ElMessage.error("操作失败：" + (res.detail || "未知原因"));
+    await load(false);
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    mtimerBusy.value = "";
+  }
+}
+
+async function allMTimers(action: "pause_all" | "resume_all"): Promise<void> {
+  if (!canEdit.value) return;
+  try {
+    await ElMessageBox.confirm(action === "pause_all" ? "停用全部马维斯定时任务（改 6 个 yaml 的 status=0）？" : "启用全部马维斯定时任务（status=1）？", "马维斯定时开关", { type: "warning" });
+  } catch {
+    return;
+  }
+  mtimerBusy.value = "all";
+  try {
+    const res = await api.setMarvisTimers(store.identity.id, action);
+    if (res.ok) ElMessage.success(`已${action === "pause_all" ? "停用" : "启用"} ${res.n ?? 0} 条（写入 yaml）`);
+    else ElMessage.error("操作失败：" + (res.detail || "未知原因"));
+    await load(false);
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    mtimerBusy.value = "";
   }
 }
 
@@ -256,6 +300,42 @@ onBeforeUnmount(() => {
         <el-button size="small" :disabled="!canEdit || !upstreamOk || timerBusy !== ''" @click="allTimers('pause_all')">全部停用</el-button>
         <el-button size="small" :disabled="!canEdit || !upstreamOk || timerBusy !== ''" @click="allTimers('resume_all')">全部启用</el-button>
         <span v-if="timers?.identity" class="tg-foot" style="margin: 0">WorkBuddy 登录身份 <span class="mono">{{ timers.identity.slice(0, 8) }}</span></span>
+      </div>
+    </section>
+
+    <section class="tc-card tg-card">
+      <div class="card-title">定时任务开关 · 马维斯（TTT · 6 条 A/B）</div>
+      <p class="tg-foot" style="margin: 2px 0 8px">
+        改 <code>schedules/*.yaml</code> 的 <code>status</code>（1=启用 / 0=停用，其余内容不动）。
+        注意：马维斯客户端是否热读未证实（必要时重启客户端）；且其定时自 12-26 16:20 起未再触发（限流/停摆），启停后不一定马上有下一拍；要马维斯干活优先用上面的「mavis-1/2/3 取件一轮」按钮。
+      </p>
+      <div v-if="mtimers && !mtimers.available" class="tg-foot">马维斯定时列表不可用：{{ mtimers.reason || "上游不可达" }}</div>
+      <el-table v-else :data="mtimerList" size="small" style="width: 100%">
+        <el-table-column label="状态" width="92">
+          <template #default="{ row }">
+            <el-tag :type="row.active ? 'success' : 'info'" size="small" effect="plain">{{ row.active ? "ACTIVE" : "PAUSED" }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="任务" min-width="150" />
+        <el-table-column prop="time_value" label="cron（time_value）" width="140" />
+        <el-table-column prop="last_exec" label="上次执行" width="140" />
+        <el-table-column label="操作" width="88">
+          <template #default="{ row }">
+            <el-button
+              size="small"
+              :type="row.active ? 'warning' : 'success'"
+              plain
+              :disabled="!canEdit || !upstreamOk || mtimerBusy !== ''"
+              :loading="mtimerBusy === row.id"
+              @click="toggleMTimer(row)"
+            >{{ row.active ? "停用" : "启用" }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+        <el-button size="small" :disabled="!canEdit || !upstreamOk || mtimerBusy !== ''" @click="allMTimers('pause_all')">全部停用</el-button>
+        <el-button size="small" :disabled="!canEdit || !upstreamOk || mtimerBusy !== ''" @click="allMTimers('resume_all')">全部启用</el-button>
+        <span v-if="mtimers?.dir" class="tg-foot" style="margin: 0">目录 <span class="mono">{{ mtimers.dir }}</span></span>
       </div>
     </section>
 

@@ -134,3 +134,21 @@ def set_timers(settings: Settings, actor_id: str, action: str, ids: list[str] | 
     if isinstance(res, dict):
         res["requested_by"] = actor_id
     return res
+
+
+def marvis_timers(settings: Settings) -> dict[str, Any]:
+    """马维斯定时任务列表（代理 TTT 触发台 /api/marvis/timers；读 schedules/*.yaml，只读）。"""
+    try:
+        return _call(settings, "GET", "/api/marvis/timers", timeout=10)
+    except D.AppError as exc:
+        return {"available": False, "reason": exc.message, "timers": []}
+
+
+def set_marvis_timers(settings: Settings, actor_id: str, action: str, ids: list[str] | None = None) -> dict[str, Any]:
+    """启停马维斯定时（改 schedules/*.yaml 的 status 1/0）；写操作，调用方须已鉴权 Owner。"""
+    if action not in ("pause", "resume", "pause_all", "resume_all"):
+        raise S.AppError_("invalid_action", "action 只能是 pause / resume / pause_all / resume_all", 422)
+    res = _call(settings, "POST", "/api/marvis/timers", {"action": action, "ids": [str(x) for x in (ids or [])]}, timeout=30)
+    if isinstance(res, dict):
+        res["requested_by"] = actor_id
+    return res

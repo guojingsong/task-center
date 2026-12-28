@@ -591,3 +591,23 @@ export interface TimerActionResponse {
   n?: number;
   changed?: { id: string; name: string; to: string }[];
 }
+
+
+export interface MarvisTimerItem {
+  id: string;
+  name: string;
+  status: number | string;
+  active: boolean;
+  time_value: string;
+  type: string;
+  n_exec: number;
+  last_exec: string;
+  file: string;
+}
+
+export interface MarvisTimersResponse {
+  available: boolean;
+  reason?: string;
+  dir?: string;
+  timers: MarvisTimerItem[];
+}

@@ -654,6 +654,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actor_id = _require_owner_actor(request, payload.get("actor"), "启停定时任务")
         return await asyncio.to_thread(TR.set_timers, settings, actor_id, payload.get("action") or "", payload.get("ids"))
 
+    @router.get("/trigger/marvis-timers", summary="马维斯定时任务开关：列出 TTT 马维斯 schedules/*.yaml 的 6 条定时及状态（只读）")
+    async def trigger_marvis_timers() -> dict[str, Any]:
+        return await asyncio.to_thread(TR.marvis_timers, settings)
+
+    @router.post("/trigger/marvis-timers", summary="马维斯定时任务开关：pause / resume / pause_all / resume_all（改 yaml status 1/0；仅主控 / Owner）")
+    async def trigger_marvis_timers_set(request: Request, body: TimerActionBody) -> dict[str, Any]:
+        payload = body.model_dump(exclude_unset=True)
+        actor_id = _require_owner_actor(request, payload.get("actor"), "启停马维斯定时任务")
+        return await asyncio.to_thread(TR.set_marvis_timers, settings, actor_id, payload.get("action") or "", payload.get("ids"))
+
     app.include_router(router)
 
     # ------------------------------ 前端静态托管（SPA） ------------------------------

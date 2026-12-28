@@ -108,3 +108,32 @@ def test_timers_list_and_toggle_proxy(tmp_path: Path, monkeypatch):
     n_before = len(calls)
     assert client.post("/api/v1/trigger/timers", json={"action": "kill"}, headers=OWNER).status_code == 422
     assert len(calls) == n_before
+
+
+def test_marvis_timers_list_and_toggle_proxy(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path)
+    calls: list = []
+
+    def fake_call(settings, method, path, payload=None, timeout=120.0):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/api/marvis/timers":
+            return {"available": True, "dir": "X/schedules", "timers": [
+                {"id": "14_1_1", "name": "M1-定时值守A", "status": 1, "active": True,
+                 "time_value": "0 0 * * * * *", "type": "cron", "n_exec": 10, "last_exec": "2026-12-26 16:00", "file": "14_1_1.yaml"}]}
+        if method == "POST" and path == "/api/marvis/timers":
+            return {"ok": True, "action": payload.get("action"), "n": 1, "changed": [], "note": "yaml"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(TR, "_call", fake_call)
+    r = client.get("/api/v1/trigger/marvis-timers")
+    assert r.status_code == 200 and r.json()["available"] is True
+    assert r.json()["timers"][0]["id"] == "14_1_1"
+    assert client.post("/api/v1/trigger/marvis-timers", json={"action": "pause", "ids": ["14_1_1"]}, headers=M1).status_code == 403
+    assert client.post("/api/v1/trigger/marvis-timers", json={"action": "pause", "ids": ["14_1_1"]}).status_code == 400
+    r = client.post("/api/v1/trigger/marvis-timers", json={"action": "pause", "ids": ["14_1_1"]}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["requested_by"] == "W1"
+    r = client.post("/api/v1/trigger/marvis-timers", json={"action": "resume_all"}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["action"] == "resume_all"
+    n_before = len(calls)
+    assert client.post("/api/v1/trigger/marvis-timers", json={"action": "kill"}, headers=OWNER).status_code == 422
+    assert len(calls) == n_before
