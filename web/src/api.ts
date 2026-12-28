@@ -15,6 +15,9 @@ import type {
   TaskEvent,
   TaskNode,
   TreeResponse,
+  TriggerPresetsResponse,
+  TriggerRecentResponse,
+  TriggerResult,
 } from "./types";
 
 const TOKEN_KEY = "tc_api_token";
@@ -188,6 +191,11 @@ export const api = {
     }),
   heartbeat: (actor: string, agentId: string, body: Record<string, unknown>) =>
     request<Agent>("POST", `/agents/${encodeURIComponent(agentId)}/heartbeat`, { actor, body }),
+
+  /* ---- 触发调用 ---- */
+  fetchTriggerPresets: () => request<TriggerPresetsResponse>("GET", "/trigger/presets"),
+  fetchTriggerRecent: () => request<TriggerRecentResponse>("GET", "/trigger/recent"),
+  runTrigger: (actor: string, body: Record<string, unknown>) => request<TriggerResult>("POST", "/trigger", { actor, body }),
 };
 
 /** 从扁平任务列表构造 curl 示例（用于抽屉里的“复制接口调用”）。 */

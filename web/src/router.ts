@@ -10,6 +10,7 @@ const router = createRouter({
     { path: "/improvements", name: "improvements", component: () => import("./views/ImprovementsView.vue"), meta: { title: "改进点" } },
     { path: "/agents", name: "agents", component: () => import("./views/AgentsView.vue"), meta: { title: "执行体与事件" } },
     { path: "/executors", name: "executors", component: () => import("./views/ExecutorRulesView.vue"), meta: { title: "执行体规则" } },
+    { path: "/trigger", name: "trigger", component: () => import("./views/TriggerView.vue"), meta: { title: "触发调用" } },
     { path: "/api-guide", name: "api-guide", component: () => import("./views/ApiGuideView.vue"), meta: { title: "接口指南" } },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],

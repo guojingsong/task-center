@@ -1,0 +1,240 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { ElMessage } from "element-plus";
+import { Refresh, VideoPlay } from "@element-plus/icons-vue";
+import { api, ApiError } from "../api";
+import { useTaskStore } from "../stores/task";
+import type { TriggerPreset, TriggerPresetsResponse, TriggerRecentItem, TriggerResult } from "../types";
+
+const store = useTaskStore();
+const info = ref<TriggerPresetsResponse | null>(null);
+const recent = ref<TriggerRecentItem[]>([]);
+const loading = ref(false);
+const running = ref("");
+const target = ref("wb");
+const text = ref("");
+const last = ref<TriggerResult | null>(null);
+let timer: number | null = null;
+
+const canEdit = computed(() => store.identity.role === "owner");
+const presets = computed<TriggerPreset[]>(() => info.value?.presets || []);
+const targets = computed(() => info.value?.targets || []);
+const upstreamOk = computed(() => !!info.value?.available);
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function load(reloadInfo = false): Promise<void> {
+  loading.value = true;
+  try {
+    if (reloadInfo || !info.value) info.value = await api.fetchTriggerPresets();
+    const r = await api.fetchTriggerRecent();
+    recent.value = r.items || [];
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function fire(preset: string): Promise<void> {
+  if (!canEdit.value) {
+    ElMessage.warning("仅主控 / Owner 可触发调用");
+    return;
+  }
+  running.value = preset;
+  try {
+    const res = await api.runTrigger(store.identity.id, { preset });
+    last.value = res;
+    if (res.ok) ElMessage.success("已触发：" + (res.detail || "已送达"));
+    else ElMessage.error("触发失败：" + (res.detail || "未知原因"));
+    await load();
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    running.value = "";
+  }
+}
+
+async function fireCustom(): Promise<void> {
+  if (!canEdit.value) {
+    ElMessage.warning("仅主控 / Owner 可触发调用");
+    return;
+  }
+  const body = text.value.trim();
+  if (!body) {
+    ElMessage.warning("请先填写要发送的消息");
+    return;
+  }
+  running.value = "custom";
+  try {
+    const res = await api.runTrigger(store.identity.id, { preset: "custom", target: target.value, text: body });
+    last.value = res;
+    if (res.ok) ElMessage.success("已触发：" + (res.detail || "已送达"));
+    else ElMessage.error("触发失败：" + (res.detail || "未知原因"));
+    await load();
+  } catch (e) {
+    ElMessage.error(errText(e));
+  } finally {
+    running.value = "";
+  }
+}
+
+onMounted(() => {
+  void load(true);
+  timer = window.setInterval(() => void load(false), 15000);
+});
+onBeforeUnmount(() => {
+  if (timer) window.clearInterval(timer);
+});
+</script>
+
+<template>
+  <div class="trigger-view">
+    <div class="page-head">
+      <div>
+        <h1 class="page-head__title">触发调用</h1>
+        <p class="page-head__desc">
+          点一下直接叫醒 AI（不走定时器）：任务中心转发到 TTT 触发台 →
+          <code>trigger.py</code> 以 UI 注入方式新建会话（WorkBuddy / 马维斯）。适用于让 W1 立即巡检、入账验收，或让马维斯槽位立刻取件一轮。
+        </p>
+      </div>
+      <div class="head-stats">
+        <span class="head-pill" :class="upstreamOk ? 'is-ok' : 'is-warn'"><i /> {{ upstreamOk ? "触发上游可用" : "触发上游不可用" }}</span>
+        <span class="head-pill">当前身份 <b class="mono">{{ store.identity.id }}</b> · {{ canEdit ? "可触发" : "只读" }}</span>
+        <el-button size="small" :loading="loading" @click="load(true)">
+          <el-icon style="margin-right: 4px"><Refresh /></el-icon>刷新
+        </el-button>
+      </div>
+    </div>
+
+    <el-alert
+      v-if="!canEdit"
+      type="info"
+      :closable="false"
+      show-icon
+      title="当前身份只读：仅主控 / Owner（W1 或 owner）可发起触发调用；其余身份可查看最近触发记录。"
+    />
+    <el-alert
+      v-if="info && !info.available"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="`触发上游不可达（${info.upstream || '未配置'}）：请确认 TTT 触发台与反向通道（127.0.0.1:18891 → 8911）在线。`"
+    />
+
+    <div class="tg-layout">
+      <section class="tc-card tg-card">
+        <div class="card-title"><el-icon><VideoPlay /></el-icon>预设触发（一键）</div>
+        <div class="tg-presets">
+          <button
+            v-for="p in presets"
+            :key="p.id"
+            class="tg-preset"
+            :disabled="!canEdit || running !== '' || !upstreamOk"
+            @click="fire(p.id)"
+          >
+            <span class="tg-preset__label">
+              {{ p.label }}
+              <span class="tg-preset__tag mono">{{ p.target === "wb" ? "WorkBuddy · W1" : "马维斯" }}</span>
+            </span>
+            <span class="tg-preset__desc">{{ p.desc }}</span>
+            <span v-if="running === p.id" class="tg-preset__busy">触发中…（约 15~40 秒）</span>
+          </button>
+        </div>
+        <p class="tg-foot">
+          每次触发都是**新建会话**（不打断已有对话）；WorkBuddy 会自动切到 <code>DeepSeek-V4.1-Flash</code>（默认模型 TokenPlan 额度已用尽）。
+          触发记录写入 TTT <code>_runtime/hub/trigger_log.jsonl</code>。
+        </p>
+      </section>
+
+      <section class="tc-card tg-card">
+        <div class="card-title">自定义消息</div>
+        <div class="tg-form">
+          <label>目标</label>
+          <el-select v-model="target" size="small" style="width: 100%">
+            <el-option v-for="t in targets" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
+          <label>消息（只放「动作 + 指针」，事实留在工作区）</label>
+          <el-input
+            v-model="text"
+            type="textarea"
+            :rows="4"
+            resize="vertical"
+            placeholder="例：mavis-1 立即执行 M1-05：按 _runtime/dispatch/M1-05.md 执行，event=MANUAL-…"
+          />
+          <el-button type="primary" size="small" :disabled="!canEdit || running !== '' || !upstreamOk" :loading="running === 'custom'" @click="fireCustom">
+            发送并触发
+          </el-button>
+        </div>
+        <div v-if="last" class="tg-result">
+          <div class="tg-result__head">
+            最近一次结果：<b :class="last.ok ? 'ok' : 'bad'">{{ last.ok ? "成功" : "失败" }}</b>
+            <span class="mono">{{ last.event || "" }}</span>
+          </div>
+          <pre>{{ last.detail || "—" }}</pre>
+        </div>
+      </section>
+    </div>
+
+    <section class="tc-card tg-card">
+      <div class="card-title">最近触发（来自 TTT 审计）</div>
+      <el-table v-if="recent.length" :data="recent" size="small" style="width: 100%">
+        <el-table-column prop="ts" label="时间" width="150" />
+        <el-table-column prop="target" label="目标" width="80" />
+        <el-table-column label="结果" width="70">
+          <template #default="{ row }">
+            <span :class="row.ok ? 'ok' : 'bad'">{{ row.ok ? "OK" : "失败" }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="head" label="消息首行" min-width="260" show-overflow-tooltip />
+        <el-table-column label="会话/方式" width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.info?.session_id ? row.info.session_id.slice(0, 8) : row.info?.method || "—" }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p v-else class="tg-foot">暂无触发记录（或上游不可达）。点上面的预设按钮试一次。</p>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.trigger-view { display: flex; flex-direction: column; gap: 12px; }
+.head-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.head-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px;
+  background: #fff; border: 1px solid var(--tc-line); font-size: 12px; color: var(--tc-muted); white-space: nowrap;
+}
+.head-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--tc-muted); }
+.head-pill.is-ok { color: #15803d; background: #ecfdf3; }
+.head-pill.is-ok i { background: #15803d; }
+.head-pill.is-warn { color: #b45309; background: #fff7e6; }
+.head-pill.is-warn i { background: #b45309; }
+.tg-layout { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; }
+@media (max-width: 900px) { .tg-layout { grid-template-columns: 1fr; } }
+.tg-card { padding: 14px 16px; }
+.tg-card .card-title { display: flex; align-items: center; gap: 6px; }
+.tg-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 10px 0 8px; }
+.tg-preset {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--tc-line); background: #fff; cursor: pointer;
+}
+.tg-preset:hover:not(:disabled) { border-color: var(--tc-accent, #2f5d8a); }
+.tg-preset:disabled { opacity: 0.55; cursor: not-allowed; }
+.tg-preset__label { font-size: 13px; font-weight: 600; color: var(--tc-ink, #1f1f1c); display: flex; align-items: center; gap: 6px; }
+.tg-preset__tag { font-size: 11px; font-weight: 400; color: var(--tc-muted); border: 1px solid var(--tc-line); border-radius: 4px; padding: 0 4px; }
+.tg-preset__desc { font-size: 12px; color: var(--tc-muted); line-height: 1.5; }
+.tg-preset__busy { font-size: 12px; color: #b45309; }
+.tg-foot { font-size: 12px; color: var(--tc-muted); line-height: 1.6; margin: 6px 0 0; }
+.tg-form { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.tg-form label { font-size: 12px; color: var(--tc-muted); margin-top: 4px; }
+.tg-form .el-button { align-self: flex-start; margin-top: 6px; }
+.tg-result { margin-top: 12px; border-top: 1px dashed var(--tc-line); padding-top: 10px; }
+.tg-result__head { font-size: 12px; color: var(--tc-muted); margin-bottom: 6px; display: flex; gap: 8px; align-items: center; }
+.tg-result pre { margin: 0; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; background: #fafaf7; border: 1px solid var(--tc-line); border-radius: 8px; padding: 8px; }
+.ok { color: #15803d; }
+.bad { color: #a32d2d; }
+</style>

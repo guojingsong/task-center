@@ -43,6 +43,8 @@ class Settings:
     hub_sync_interval: float = 0.0
     # 执行体规则管理：托管提示词写入的 _runtime 目录（默认仓库根/_runtime；W3 等无共享盘部署可置空或指到可写目录）
     runtime_dir: str = ""
+    # 触发调用上游：TTT 触发台（trigger_server.py 8911）；W3 经 ssh -R 映射到 127.0.0.1:18891
+    trigger_upstream: str = "http://127.0.0.1:18891"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -98,4 +100,5 @@ class Settings:
             hub_sync_interval=max(0.0, _hub_float("TASK_CENTER_HUB_SYNC_INTERVAL", "interval_s", 0.0)),
             runtime_dir=(os.environ.get("TASK_CENTER_RUNTIME_DIR", "").strip()
                          or str(_default_runtime_dir())),
+            trigger_upstream=os.environ.get("TASK_CENTER_TRIGGER_UPSTREAM", "http://127.0.0.1:18891").strip(),
         )

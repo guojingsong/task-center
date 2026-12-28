@@ -525,3 +525,42 @@ export interface ExecutorPromptWriteResult {
   updated_at: string;
   updated_by: string;
 }
+
+
+/* ---------------- 触发调用（任务中心 → TTT 触发台） ---------------- */
+export interface TriggerPreset {
+  id: string;
+  label: string;
+  target: string;
+  desc: string;
+}
+
+export interface TriggerPresetsResponse {
+  presets: TriggerPreset[];
+  targets: { value: string; label: string }[];
+  upstream: string;
+  available: boolean;
+}
+
+export interface TriggerResult {
+  ok: boolean;
+  rc?: number;
+  detail?: string;
+  event?: string;
+  target?: string;
+  requested_by?: string;
+  preset?: string;
+}
+
+export interface TriggerRecentItem {
+  ts: string;
+  target: string;
+  ok: boolean;
+  head: string;
+  info?: { method?: string; session_id?: string; model?: string; status?: string };
+}
+
+export interface TriggerRecentResponse {
+  items: TriggerRecentItem[];
+  warning?: string;
+}

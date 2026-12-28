@@ -246,3 +246,13 @@ class PromptWriteBody(_Body):
     text: str | None = None
     kind: str = "prompt"
     actor: str | None = None
+
+
+class TriggerBody(_Body):
+    """触发调用：执行一个预设或自定义消息（仅主控 / Owner）。"""
+
+    preset: str | None = None
+    target: str | None = None
+    text: str | None = None
+    wb_model: str | None = None
+    actor: str | None = None

@@ -22,7 +22,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, domain as D, executors as X, hub_sync as H, improvements as I, service as S
+from . import __version__, domain as D, executors as X, hub_sync as H, improvements as I, service as S, triggers as TR
 from .broker import EventBroker
 from .config import Settings
 from .db import Database
@@ -50,6 +50,7 @@ from .schemas import (
     TaskCreate,
     TaskPatch,
     TransitionBody,
+    TriggerBody,
 )
 
 HTTP_ERROR_CODES = {
@@ -625,6 +626,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = body.model_dump() if body else {}
         actor_id = _require_owner_actor(request, payload.get("actor"), "写入托管提示词")
         return X.write_prompt(db, actor_id, slot_id, settings, text=payload.get("text"), kind=payload.get("kind") or "prompt")
+
+    # ------------------------------ 触发调用（点一下直接叫醒 AI） ------------------------------
+    @router.get("/trigger/presets", summary="触发调用：可用预设、目标与上游（TTT 触发台）可用性（只读）")
+    async def trigger_presets() -> dict[str, Any]:
+        return await asyncio.to_thread(TR.presets, settings)
+
+    @router.get("/trigger/recent", summary="触发调用：最近触发记录（代理 TTT 触发审计，只读）")
+    async def trigger_recent() -> dict[str, Any]:
+        return await asyncio.to_thread(TR.recent, settings)
+
+    @router.post("/trigger", summary="触发调用：执行一个预设或自定义消息，即让 W1 / 马维斯立即开跑（仅主控 / Owner）")
+    async def trigger_run(request: Request, body: TriggerBody) -> dict[str, Any]:
+        payload = body.model_dump(exclude_unset=True)
+        actor_id = _require_owner_actor(request, payload.get("actor"), "触发调用 AI")
+        payload["actor"] = actor_id
+        return await asyncio.to_thread(TR.run, settings, actor_id, payload)
 
     app.include_router(router)
 

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
-import { Connection, DataAnalysis, Key, Link, Monitor, Opportunity, SetUp, Tickets } from "@element-plus/icons-vue";
+import { Connection, DataAnalysis, Key, Link, Monitor, Opportunity, SetUp, Tickets, VideoPlay } from "@element-plus/icons-vue";
 import { useTaskStore } from "./stores/task";
 import { fmtClock } from "./lib/format";
 import { useIsMobile } from "./lib/viewport";
@@ -111,6 +111,9 @@ onMounted(() => {
         <RouterLink to="/executors" class="nav-link" :class="{ 'is-active': route.path === '/executors' }">
           <el-icon :size="15"><SetUp /></el-icon>执行体规则
         </RouterLink>
+        <RouterLink to="/trigger" class="nav-link" :class="{ 'is-active': route.path === '/trigger' }">
+          <el-icon :size="15"><VideoPlay /></el-icon>触发调用
+        </RouterLink>
         <RouterLink to="/api-guide" class="nav-link" :class="{ 'is-active': route.path === '/api-guide' }">
           <el-icon :size="15"><Link /></el-icon>接口指南
         </RouterLink>
@@ -176,6 +179,10 @@ onMounted(() => {
       <RouterLink to="/executors" class="tab-item" :class="{ 'is-active': route.path === '/executors' }">
         <el-icon :size="20"><SetUp /></el-icon>
         <span>规则</span>
+      </RouterLink>
+      <RouterLink to="/trigger" class="tab-item" :class="{ 'is-active': route.path === '/trigger' }">
+        <el-icon :size="20"><VideoPlay /></el-icon>
+        <span>触发</span>
       </RouterLink>
       <RouterLink to="/api-guide" class="tab-item" :class="{ 'is-active': route.path === '/api-guide' }">
         <el-icon :size="20"><Link /></el-icon>
