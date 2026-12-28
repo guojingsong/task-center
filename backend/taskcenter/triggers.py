@@ -32,6 +32,12 @@ PRESETS: list[dict[str, str]] = [
      "desc": "按 _runtime/dispatch/INTEL-M2.md 跑一轮（无活只读退出）"},
     {"id": "m3", "label": "mavis-3 取件一轮", "target": "marvis",
      "desc": "按 _runtime/dispatch/INTEL-M3.md 跑一轮（无活只读退出）"},
+    {"id": "m4", "label": "mavis-4 取件一轮（云电脑）", "target": "mobile",
+     "desc": "经共享盘队列触发移动云电脑 M4：按 _runtime/dispatch/INTEL-M4.md 跑一轮"},
+    {"id": "m5", "label": "mavis-5 取件一轮（云电脑）", "target": "mobile",
+     "desc": "经共享盘队列触发移动云电脑 M5：按 _runtime/dispatch/INTEL-M5.md 跑一轮"},
+    {"id": "m6", "label": "mavis-6 取件一轮（云电脑）", "target": "mobile",
+     "desc": "经共享盘队列触发移动云电脑 M6：按 _runtime/dispatch/INTEL-M6.md 跑一轮"},
     {"id": "selftest", "label": "自检（回 CTRL-OK）", "target": "wb",
      "desc": "链路自检，不碰业务、不读写文件"},
 ]

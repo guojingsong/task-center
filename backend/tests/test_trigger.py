@@ -43,7 +43,8 @@ def test_trigger_presets_permissions_and_forwarding(tmp_path: Path, monkeypatch)
     r = client.get("/api/v1/trigger/presets")
     assert r.status_code == 200 and r.json()["available"] is True
     ids = [p["id"] for p in r.json()["presets"]]
-    assert {"w1_patrol", "w1_events", "m1", "m2", "m3", "selftest"} <= set(ids)
+    assert {"w1_patrol", "w1_events", "m1", "m2", "m3", "m4", "m5", "m6", "selftest"} <= set(ids)
+    assert all(p["target"] == "mobile" for p in r.json()["presets"] if p["id"] in ("m4", "m5", "m6"))
     # 权限：非 owner 403；缺 actor 400
     assert client.post("/api/v1/trigger", json={"preset": "w1_patrol"}, headers=M1).status_code == 403
     assert client.post("/api/v1/trigger", json={"preset": "w1_patrol"}).status_code == 400
